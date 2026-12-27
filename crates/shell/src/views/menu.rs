@@ -86,6 +86,20 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
+        Menu::Process(path) => {
+            let mut v = vec![
+                i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())),
+                i(g::COPY, tr("Copy the path"), Act::Copy(path.clone())),
+                i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+            ];
+            // Explorer is also the desktop, and ending ourselves is what Quit is for.
+            let own = std::env::current_exe().is_ok_and(|e| e.to_string_lossy().eq_ignore_ascii_case(path));
+            if !own && !smooth_platform::util::file_stem(path).eq_ignore_ascii_case("explorer") {
+                v.push(None);
+                v.push(bad(g::STOP, tr("End task"), Act::EndExe(path.clone())));
+            }
+            v
+        }
         Menu::Bar => {
             let mut v = vec![];
             if st.update.newer().is_some() {

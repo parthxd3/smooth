@@ -61,6 +61,10 @@ pub struct Weather {
     pub hours: Vec<(u8, f32, Sky, f32)>,
     /// Date, low, high, sky.
     pub days: Vec<(Date, f32, f32, Sky)>,
+    /// Today's sunrise and sunset, in minutes after midnight.
+    pub sun: Option<(i64, i64)>,
+    /// The highest UV index of today.
+    pub uv: Option<f32>,
 }
 
 pub fn weather(json: &str) -> Option<Weather> {
@@ -84,6 +88,11 @@ pub fn weather(json: &str) -> Option<Weather> {
         .enumerate()
         .filter_map(|(i, t)| Some((Date::parse(t.as_str()?)?, f(&d["temperature_2m_min"][i]), f(&d["temperature_2m_max"][i]), sky(d["weather_code"][i].as_i64()?))))
         .collect();
+    // `2026-12-24T07:41` → 461.
+    let minutes = |x: &Value| -> Option<i64> {
+        let t = x.as_str()?.get(11..16)?;
+        Some(t.get(..2)?.parse::<i64>().ok()? * 60 + t.get(3..)?.parse::<i64>().ok()?)
+    };
     Some(Weather {
         temp: f(&c["temperature_2m"]),
         feels: f(&c["apparent_temperature"]),
@@ -93,6 +102,8 @@ pub fn weather(json: &str) -> Option<Weather> {
         day: c["is_day"].as_i64() != Some(0),
         hours,
         days,
+        sun: minutes(&d["sunrise"][0]).zip(minutes(&d["sunset"][0])),
+        uv: d["uv_index_max"][0].as_f64().map(|u| u as f32),
     })
 }
 
@@ -152,9 +163,10 @@ mod tests {
         let w = weather(
             r#"{"current":{"time":"2026-12-24T11:15","temperature_2m":5.1,"apparent_temperature":2.0,"wind_speed_10m":9,"relative_humidity_2m":80,"weather_code":61,"is_day":1},
           "hourly":{"time":["2026-12-24T10:00","2026-12-24T11:00","2026-12-24T12:00"],"temperature_2m":[4,5,6],"weather_code":[3,61,0],"precipitation_probability":[1,2,3]},
-          "daily":{"time":["2026-12-24"],"temperature_2m_min":[1],"temperature_2m_max":[7],"weather_code":[95]}}"#,
+          "daily":{"time":["2026-12-24"],"temperature_2m_min":[1],"temperature_2m_max":[7],"weather_code":[95],"sunrise":["2026-12-24T07:41"],"sunset":["2026-12-24T15:38"],"uv_index_max":[0.6]}}"#,
         )
         .unwrap();
+        assert_eq!((w.sun, w.uv), (Some((461, 938)), Some(0.6)));
         assert_eq!((w.sky, w.hours.len(), w.hours[0].0, w.days[0].3), (Sky::Rain, 2, 11, Sky::Storm));
         assert!(weather("{}").is_none());
     }

@@ -13,13 +13,22 @@ use smooth_platform::wins::Win;
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
+/// Days of the forecast.
+const DAYS: usize = 7;
+/// One drive in the list of disks.
+const DISK: f32 = 86.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
-        What::Weather => (400.0, 376.0),
+        What::Weather => {
+            let w = st.weather.as_ref();
+            let days = w.map_or(5, |w| w.days.len().clamp(1, DAYS)) as f32;
+            let more = w.is_some_and(|w| w.sun.is_some() || w.uv.is_some());
+            (400.0, 241.0 + days * 27.0 + if more { 24.0 } else { 0.0 })
+        }
         What::Windows(id) => {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
             let cols = n.min(4) as f32;
@@ -27,12 +36,19 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
-            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
-            Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
+            // Six rows while the list is on its way, so the panel does not jump twice.
+            Island::Memory | Island::Cpu => {
+                let n = if st.top.is_empty() { TOP } else { hungry(st, *i == Island::Memory).count().max(1) };
+                (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + n as f32 * 38.0)
+            }
+            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + if st.ip.is_empty() { 0.0 } else { 44.0 }),
+            Island::Disk => (340.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * DISK + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
-            Island::Github => (400.0, 260.0),
-            Island::ScreenTime => (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + 6.0 * 38.0),
+            Island::Github => (400.0, 286.0),
+            Island::ScreenTime => {
+                let n = st.screen.top(st.today().add(st.screen_day), 6).len().max(1);
+                (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + n as f32 * 38.0)
+            }
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
@@ -44,12 +60,21 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     }
 }
 
-fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str) {
+/// The heading of a panel. With a page, a gear leads to the settings of what the panel shows.
+/// Returns where the text on the right begins.
+fn title(ui: &mut Ui, a: &mut Rect, s: &str, right: &str, page: Option<Page>) -> f32 {
     let mut h = a.cut_top(24.0);
     a.cut_top(6.0);
+    if let Some(p) = page {
+        let gear = h.cut_right(26.0);
+        ui.icon_button(rect(gear.x, gear.y - 3.0, 30.0, 30.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(p)));
+        h.cut_right(4.0);
+    }
     let w = ui.p.measure(right, 12.5, 400) + 4.0;
-    ui.right(right, h.cut_right(w), 12.5, 400, ui.c.dim);
+    let r = h.cut_right(w);
+    ui.right(right, r, 12.5, 400, ui.c.dim);
     ui.text(s, h, 15.0, 600, ui.c.text);
+    r.x
 }
 
 pub fn draw(ui: &mut Ui, w: &What) {
@@ -71,12 +96,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
+            title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)), Some(Page::Bar));
             big(ui, &mut a, v, tr("in use"));
             top(ui, a, true);
         }
         Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
+            let threads = std::thread::available_parallelism().map_or(String::new(), |n| tr("Threads: {}").replace("{}", &n.to_string()));
+            title(ui, &mut a, tr("Processor"), &threads, Some(Page::Bar));
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -90,7 +116,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
             top(ui, a, false);
         }
         Island::Network => {
-            title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
+            let x = title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, Some(Page::Bar));
+            // How good the connection is, beside its name.
+            ui.p.icon(net_glyph(st), rect(x - 22.0, a.y - 30.0, 18.0, 24.0), 13.0, c.dim);
             let r = a.cut_top(138.0);
             a.cut_top(12.0);
             ui.card(r);
@@ -103,27 +131,41 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
             }
             ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
-            for (r, (l, v, col)) in a.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
+            for (r, (l, v, col)) in a.cut_top(54.0).columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
                 ui.card(r);
                 ui.p.circle(r.x + 17.0, r.y + 21.0, 4.0, col);
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
                 ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
+            if !st.ip.is_empty() {
+                let r = rect(a.x, a.bottom() - 34.0, a.w, 34.0);
+                ui.card(r);
+                ui.text(tr("IP address"), rect(r.x + 14.0, r.y, r.w / 2.0, r.h), 12.0, 400, c.dim);
+                ui.right(&st.ip, rect(r.x + r.w / 2.0, r.y, r.w / 2.0 - 38.0, r.h), 12.5, 600, c.text);
+                ui.p.icon(g::COPY, rect(r.right() - 34.0, r.y, 26.0, r.h), 13.0, c.faint);
+                ui.spot(r, tr("IP address"), 16.0, Act::Copy(st.ip.clone())).detail = st.ip.clone();
+            }
         }
         Island::Disk => {
-            title(ui, &mut a, tr("Disks"), "");
+            title(ui, &mut a, tr("Disks"), "", Some(Page::Bar));
             a.cut_top(4.0);
             for d in &st.stats.disks {
-                let r = a.cut_top(72.0).inset(0.0, 4.0);
+                let r = a.cut_top(DISK).inset(0.0, 4.0);
                 ui.card(r);
                 let mut q = r.inset(14.0, 11.0);
                 let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
                 let mut t = q.cut_top(20.0);
-                ui.right(&format!("{} · {}", tr("{} active").replace("{}", &percent(d.busy)), tr("{} free").replace("{}", &bytes(d.free))), t.cut_right(180.0), 12.0, 400, c.dim);
+                // How much is free, and of how much.
+                let free = format!("{} / {}", tr("{} free").replace("{}", &bytes(d.free)), bytes(d.total));
+                let w = ui.p.measure(&free, 12.0, 400) + 6.0;
+                ui.right(&free, t.cut_right(w.min(t.w - 40.0)), 12.0, 400, c.dim);
                 ui.text(&name, t, 13.0, 600, c.text);
-                let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
                 let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
-                ui.p.fill(b, 3.5, c.track);
+                let mut foot = rect(q.x, q.bottom() - 15.0, q.w, 16.0);
+                ui.right(&percent(v), foot.cut_right(40.0), 11.5, 600, if v > 0.8 { load_color(&c, v) } else { c.dim });
+                ui.text(&tr("{} active").replace("{}", &percent(d.busy)), foot, 11.5, 400, c.faint);
+                let b = rect(q.x, q.y + 6.0, q.w, 7.0);
+                ui.p.fill(b, 3.5, load_track(&c, v));
                 ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
                 ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
             }
@@ -134,7 +176,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         Island::Github => github(ui, a),
         Island::ScreenTime => screen(ui, a),
         Island::Wallpaper => {
-            title(ui, &mut a, tr("Wallpaper"), "");
+            title(ui, &mut a, tr("Wallpaper"), "", None);
             a.cut_top(4.0);
             let foot = a.cut_bottom(34.0);
             a.cut_bottom(10.0);
@@ -177,19 +219,39 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
 /// Small loads with a digit after the point, or everything would be 0%.
 fn share(v: f32) -> String {
     let p = v * 100.0;
-    let s = if p < 9.95 { format!("{p:.1}") } else { format!("{p:.0}") };
+    let s = if p < 0.95 { format!("{p:.1}") } else { format!("{p:.0}") };
     smooth_core::i18n::percent(if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s })
+}
+/// Memory of a program: whole megabytes say enough, `80.0 MB` beside `900 MB` only looks uneven.
+fn memory_of(n: u64) -> String {
+    if n < 1 << 30 {
+        format!("{} {}", n >> 20, tr("MB"))
+    } else {
+        bytes(n)
+    }
+}
+/// The programs worth a row. One that does nothing at all is not among those that work the hardest.
+fn hungry(st: &State, memory: bool) -> impl Iterator<Item = &smooth_platform::stats::Process> {
+    st.top.iter().filter(move |p| memory || p.cpu >= 0.0005).take(TOP)
 }
 fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);
     ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
-        let mut r = a.cut_top(38.0);
+    for p in hungry(st, memory) {
+        let row = a.cut_top(38.0);
+        let mut r = row;
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
-        ui.right(&if memory { bytes(p.memory) } else { share(p.cpu) }, r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(&st.app_name(&p.exe), r, 13.0, 400, c.text);
+        let value = if memory { memory_of(p.memory) } else { share(p.cpu) };
+        ui.right(&value, r.cut_right(74.0), 12.5, 600, c.text);
+        let name = st.app_name(&p.exe);
+        ui.text(&name, r, 13.0, 400, c.text);
+        // Where it is, and a way to end it.
+        let menu = Act::Open(What::Menu(Menu::Process(p.exe.clone())));
+        let s = ui.spot(rect(row.x - 8.0, row.y + 1.0, row.w + 16.0, row.h - 2.0), &name, 10.0, menu.clone());
+        s.alt = menu;
+        s.detail = value;
     }
 }
 
@@ -203,14 +265,32 @@ fn weather(ui: &mut Ui, mut a: Rect) {
     ui.text(&degrees(st, w.temp), h.cut_left(84.0), 38.0, 600, c.text);
     ui.right(town, rect(h.x, h.y + 10.0, h.w, 22.0), 15.0, 600, c.text);
     ui.right(sky_name(w.sky), rect(h.x, h.y + 32.0, h.w, 18.0), 12.5, 400, c.dim);
+    // The town is where to choose another one.
+    let tw = ui.p.measure(town, 15.0, 600).max(ui.p.measure(sky_name(w.sky), 12.5, 400)) + 16.0;
+    ui.spot(rect(h.right() - tw + 8.0, h.y + 6.0, tw, 48.0), tr("Settings"), 12.0, Act::Open(What::Settings(Page::Feeds)));
     a.cut_top(8.0);
-    let row = a.cut_top(24.0).columns(3, 4.0);
-    for (r, (l, v)) in
-        row.into_iter().zip([(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} {}", w.wind, tr("km/h"))), (tr("Humidity"), smooth_core::i18n::percent(w.humidity.round()))])
-    {
-        let lw = ui.p.measure(l, 12.0, 400) + 5.0;
-        ui.text(l, r, 12.0, 400, c.faint);
-        ui.text(&v, rect(r.x + lw, r.y, r.w - lw, r.h), 12.0, 600, c.dim);
+    // Two rows of facts in three columns. A column is as wide as its longer fact, so that long words of one
+    // language do not take the place of the value.
+    let mut facts = vec![[(tr("Feels like"), degrees(st, w.feels)), (tr("Wind"), format!("{:.0} {}", w.wind, tr("km/h"))), (tr("Humidity"), smooth_core::i18n::percent(w.humidity.round()))]];
+    if w.sun.is_some() || w.uv.is_some() {
+        let (up, down) = w.sun.map_or((String::new(), String::new()), |s| (st.clock(s.0), st.clock(s.1)));
+        facts.push([(tr("Sunrise"), up), (tr("Sunset"), down), (tr("UV index"), w.uv.map_or(String::new(), |u| format!("{:.0}", u.max(0.0))))]);
+    }
+    let wide = |ui: &Ui, f: &(&str, String)| ui.p.measure(f.0, 12.0, 400) + 5.0 + ui.p.measure(&f.1, 12.0, 600) + 2.0;
+    let cols: Vec<f32> = (0..3).map(|i| facts.iter().map(|row| wide(ui, &row[i])).fold(0.0, f32::max)).collect();
+    let gap = ((a.w - cols.iter().sum::<f32>()) / 2.0).max(4.0);
+    for row in &facts {
+        let mut r = a.cut_top(24.0);
+        for (i, (l, v)) in row.iter().enumerate() {
+            let q = r.cut_left(cols[i]);
+            r.cut_left(gap);
+            if v.is_empty() {
+                continue;
+            }
+            let lw = ui.p.measure(l, 12.0, 400) + 5.0;
+            ui.text(l, q, 12.0, 400, c.faint);
+            ui.text(v, rect(q.x + lw, q.y, q.w - lw + 2.0, q.h), 12.0, 600, c.dim);
+        }
     }
     a.cut_top(10.0);
     let hours = a.cut_top(92.0);
@@ -222,8 +302,8 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.center(&if *rain >= 10.0 { smooth_core::i18n::percent(rain.round()) } else { String::new() }, rect(r.x, r.y + 61.0, r.w, 14.0), 10.5, 400, c.accent);
     }
     a.cut_top(10.0);
-    let (lo, hi) = w.days.iter().take(5).fold((f32::MAX, f32::MIN), |m, d| (m.0.min(d.1), m.1.max(d.2)));
-    for (n, (d, l, h, s)) in w.days.iter().take(5).enumerate() {
+    let (lo, hi) = w.days.iter().take(DAYS).fold((f32::MAX, f32::MIN), |m, d| (m.0.min(d.1), m.1.max(d.2)));
+    for (n, (d, l, h, s)) in w.days.iter().take(DAYS).enumerate() {
         let mut r = a.cut_top(27.0);
         let name = if n == 0 { tr("Today").to_string() } else { capital(weekday(d.weekday())) };
         ui.text(&name, r.cut_left(108.0), 13.0, 400, c.text);
@@ -286,7 +366,7 @@ fn limits(ui: &mut Ui, mut a: Rect) {
     let what = if st.cfg.ai.count == Count::Left { tr("what is left") } else { tr("what is used") };
     let w = ui.p.measure(tr("AI limits"), 15.0, 600) + 9.0;
     ui.text(what, rect(a.x + w, a.y + 1.0, a.w - w - 30.0, 24.0), 12.5, 400, ui.c.faint);
-    title(ui, &mut a, tr("AI limits"), "");
+    title(ui, &mut a, tr("AI limits"), "", None);
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Ai)));
     a.cut_top(4.0);
     if plans(st).next().is_none() {
@@ -296,6 +376,13 @@ fn limits(ui: &mut Ui, mut a: Rect) {
         return;
     }
     ui.out.body = Some((a, plans_height(st)));
+}
+/// Two letters where there is no icon: with one, Claude and Codex would look the same.
+fn badge(ui: &Ui, name: &str, r: Rect) {
+    ui.p.fill(r, r.h * 0.26, ui.c.track);
+    let mut l = name.chars().filter(|c| c.is_alphanumeric());
+    let s: String = l.next().into_iter().flat_map(|c| c.to_uppercase()).chain(l.next().into_iter().flat_map(|c| c.to_lowercase())).collect();
+    ui.center(if s.is_empty() { "?" } else { &s }, r, r.h * 0.44, 600, ui.c.dim);
 }
 fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let (st, c, now) = (ui.st, ui.c, utc(ui.st));
@@ -308,7 +395,7 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let icon = h.cut_left(22.0);
     match app {
         Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
-        None => letter(ui.p, &c, &p.maker, icon),
+        None => badge(ui, &p.maker, icon),
     }
     h.cut_left(9.0);
     if now - p.seen > 1800 {
@@ -346,6 +433,10 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         if let Some(g) = w.gone(now) {
             let x = bar.x + bar.w * st.cfg.ai.shown(g);
             ui.p.fill(rect(x.clamp(bar.x + 1.0, bar.right() - 3.0), bar.y - 2.0, 2.0, 11.0), 1.0, c.text.alpha(0.55));
+            // Nothing else says what the mark is.
+            let s = ui.spot(rect(bar.x, bar.y - 6.0, bar.w, 19.0), &window_name(&w), 6.0, Act::None);
+            s.glow = None;
+            s.tip = Some(tr("The mark shows an even pace").into());
         }
     }
     if let Some(t) = trouble(p, now) {
@@ -359,7 +450,7 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
 fn github(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let user = &st.cfg.feeds.github;
-    title(ui, &mut a, "GitHub", user);
+    title(ui, &mut a, "GitHub", user, Some(Page::Feeds));
     if user.is_empty() || st.github.is_empty() {
         ui.empty(rect(a.x, a.y, a.w, a.h - 46.0), g::CODE, if user.is_empty() { tr("Whose contributions?") } else { tr("Nothing to show yet") }, tr("Enter a user name in settings"));
         ui.button(a.cut_bottom(36.0), None, tr("Open settings"), Kind::Normal, Act::Open(What::Settings(Page::Feeds)));
@@ -376,7 +467,20 @@ fn github(ui: &mut Ui, mut a: Rect) {
     a.cut_top(12.0);
     let weeks = 24;
     let first = today.week_start(st.cfg.general.week_starts_monday).add(-(weeks - 1) * 7);
+    // Months above, days on the left, as on the profile itself.
+    let months = a.cut_top(16.0);
+    let days = a.cut_left(30.0);
     let cell = (a.w + 3.0) / weeks as f32;
+    for k in 0..weeks {
+        let d = first.add(k * 7);
+        if d.m != first.add(k * 7 - 7).m && k < weeks - 1 {
+            let name: String = smooth_core::i18n::month(d.m).chars().take(3).collect();
+            ui.text(&capital(&name), rect(a.x + k as f32 * cell, months.y, cell * 4.0, 14.0), 10.5, 400, c.faint);
+        }
+    }
+    for row in [0, 2, 4, 6] {
+        ui.text(weekday_short(first.add(row).weekday()).trim_end_matches('.'), rect(days.x, a.y + row as f32 * cell - 1.5, days.w, cell), 10.0, 400, c.faint);
+    }
     for d in &st.github {
         let n = d.0.days() - first.days();
         if n >= 0 && d.0 <= today {
@@ -385,6 +489,19 @@ fn github(ui: &mut Ui, mut a: Rect) {
     }
     let area = rect(a.x, a.y, a.w, 7.0 * cell);
     ui.spot(area, tr("Open profile"), 6.0, Act::Url(format!("https://github.com/{user}"))).glow = None;
+    // What the shades mean.
+    let mut key = rect(a.x, area.bottom() + 6.0, a.w - 3.0, 14.0);
+    let more = tr("More");
+    let w = ui.p.measure(more, 10.5, 400) + 2.0;
+    ui.right(more, key.cut_right(w), 10.5, 400, c.faint);
+    key.cut_right(5.0);
+    for level in (0..5u8).rev() {
+        let r = key.cut_right(11.0);
+        ui.p.fill(rect(r.x, r.cy() - 5.5, 11.0, 11.0), 3.0, level_color(&c, level));
+        key.cut_right(3.0);
+    }
+    key.cut_right(2.0);
+    ui.right(tr("Less"), key, 10.5, 400, c.faint);
 }
 fn streak(st: &State, today: Date) -> u64 {
     let n = |d: Date| st.github.iter().find(|x| x.0 == d).map_or(0, |x| x.2);
@@ -405,6 +522,7 @@ fn screen(ui: &mut Ui, mut a: Rect) {
         h.cut_right(30.0);
     }
     ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Previous day"), Act::ScreenDay(st.screen_day - 1));
+    ui.icon_button(h.cut_right(30.0).center(28.0, 28.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)));
     let name = match st.screen_day {
         0 => tr("Today").to_string(),
         -1 => tr("Yesterday").to_string(),
@@ -414,10 +532,17 @@ fn screen(ui: &mut Ui, mut a: Rect) {
     let mut t = a.cut_top(60.0);
     ui.text(&span(st.screen.total(day)), rect(t.x, t.y, t.w, 34.0), 28.0, 600, c.text);
     ui.text(&name, rect(t.x, t.y + 35.0, t.w, 18.0), 12.5, 400, c.dim);
-    t = a.cut_top(118.0);
-    a.cut_top(8.0);
     let first = day.week_start(st.cfg.general.week_starts_monday);
     let week: Vec<_> = (0..7).map(|i| first.add(i)).collect();
+    // What a day of this week comes to, counting only the days that have been.
+    let been = week.iter().filter(|d| **d <= today).count().max(1) as i64;
+    let sum: i64 = week.iter().map(|d| st.screen.total(*d)).sum();
+    if sum > 0 {
+        ui.right(&span(sum / been), rect(t.x, t.y + 8.0, t.w, 24.0), 16.0, 600, c.text);
+        ui.right(tr("Daily average"), rect(t.x, t.y + 35.0, t.w, 18.0), 12.5, 400, c.dim);
+    }
+    t = a.cut_top(118.0);
+    a.cut_top(8.0);
     let max = week.iter().map(|d| st.screen.total(*d)).max().unwrap_or(0).max(3600) as f32;
     for (d, r) in week.into_iter().zip(t.columns(7, 8.0)) {
         let v = st.screen.total(d) as f32 / max;
@@ -435,19 +560,33 @@ fn screen(ui: &mut Ui, mut a: Rect) {
             if d == day { c.text } else { c.faint },
         );
         if d <= today {
-            ui.spot(r, &format!("{}: {}", weekday(d.weekday()), span(st.screen.total(d))), 9.0, Act::ScreenDay(d.days() - today.days())).role = Role::Radio(d == day);
+            let s = ui.spot(r, &format!("{}: {}", weekday(d.weekday()), span(st.screen.total(d))), 9.0, Act::ScreenDay(d.days() - today.days()));
+            s.role = Role::Radio(d == day);
+            // The bars have no numbers on them.
+            s.tip = Some(span(st.screen.total(d)));
         }
     }
     let top = st.screen.top(day, 6);
     if top.is_empty() {
         ui.text(tr("Nothing recorded that day"), a.cut_top(38.0), 13.0, 400, c.faint);
     }
+    let whole = st.screen.total(day).max(1) as f32;
     for (id, s) in top {
-        let mut r = a.cut_top(38.0);
+        let row = a.cut_top(38.0);
+        let mut r = row;
         ui.picture(&IconRef::App(id.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
         ui.right(&span(s), r.cut_right(74.0), 12.5, 600, c.text);
-        ui.text(&st.app_name(&id), r, 13.0, 400, c.text);
+        let name = st.app_name(&id);
+        ui.text(&name, rect(r.x, r.y + 3.0, r.w, 20.0), 13.0, 400, c.text);
+        // Its part of the day.
+        let b = rect(r.x, r.bottom() - 9.0, r.w - 8.0, 3.0);
+        ui.p.fill(b, 1.5, c.track);
+        ui.p.fill(rect(b.x, b.y, (b.w * s as f32 / whole).max(3.0), 3.0), 1.5, c.accent.alpha(0.7));
+        let menu = Act::Open(What::Menu(Menu::App(id.clone())));
+        let spot = ui.spot(rect(row.x - 8.0, row.y + 1.0, row.w + 16.0, row.h - 2.0), &name, 10.0, menu.clone());
+        spot.alt = menu;
+        spot.detail = span(s);
     }
 }
 

@@ -51,6 +51,30 @@ pub struct Sampler {
     top_at: Option<Instant>,
 }
 
+/// Every process that runs this file.
+pub fn pids_of(exe: &str) -> Vec<u32> {
+    let mut out = vec![];
+    let mut buf = [0u16; 1024];
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more {
+            let pid = e.th32ProcessID;
+            if let Some(p) = (pid > 4).then(|| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()).flatten() {
+                let mut len = buf.len() as u32;
+                if QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() && String::from_utf16_lossy(&buf[..len as usize]).eq_ignore_ascii_case(exe) {
+                    out.push(pid);
+                }
+                let _ = CloseHandle(p);
+            }
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    out
+}
+
 fn ft(t: FILETIME) -> u64 {
     (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
 }

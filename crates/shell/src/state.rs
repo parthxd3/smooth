@@ -64,6 +64,8 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
+    /// A program in the lists of the memory and processor panels, by its file.
+    Process(String),
     Bar,
     Power,
     /// The languages to choose from.
@@ -170,6 +172,8 @@ pub enum Act {
     CloseApp(String),
     EndTask(String),
     EndProcess(u32),
+    /// Every process of this program file.
+    EndExe(String),
     Window(isize),
     ShowDesktop,
     CloseWindow(isize),
@@ -427,6 +431,8 @@ pub struct State {
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
     pub screen_day: i64,
+    /// The address on the local network, looked up when the network panel opens.
+    pub ip: String,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
     pub monitor: isize,
@@ -508,6 +514,7 @@ impl State {
             sort: Sort::All,
             selected: 0,
             screen_day: 0,
+            ip: String::new(),
             wifi_ask: None,
             switch: vec![],
             monitor: 0,

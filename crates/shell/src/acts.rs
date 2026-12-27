@@ -119,6 +119,14 @@ impl App {
                     self.say(tr("Windows did not allow it"), &self.st.app_name(&id));
                 }
             }
+            Act::EndExe(exe) => {
+                let pids = smooth_platform::stats::pids_of(&exe);
+                let failed = pids.iter().filter(|p| !wins::end_task(**p)).count();
+                if failed > 0 || pids.is_empty() {
+                    self.say(tr("Windows did not allow it"), &self.st.app_name(&exe));
+                }
+                self.dirty |= topic::ALL;
+            }
             Act::EndProcess(pid) => {
                 if !wins::end_task(pid) {
                     self.say(tr("Windows did not allow it"), "");

@@ -28,6 +28,15 @@ pub struct Bluetooth {
     pub connected: bool,
     pub battery: Option<u8>,
 }
+/// The address this computer has on its network. Nothing is sent: the socket is only asked which way it would go.
+pub fn local_ip() -> String {
+    let ask = || -> Option<String> {
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        s.connect("192.0.2.1:9").ok()?;
+        Some(s.local_addr().ok()?.ip().to_string()).filter(|a| a != "0.0.0.0")
+    };
+    ask().unwrap_or_default()
+}
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Net {
     pub online: bool,

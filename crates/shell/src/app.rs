@@ -1731,6 +1731,9 @@ impl App {
                 self.screen_time();
             }
             What::Widget(Island::Memory | Island::Cpu | Island::Disk | Island::Network) => {
+                if *w == What::Widget(Island::Network) {
+                    self.st.ip = smooth_platform::net::local_ip();
+                }
                 self.st.top.clear();
                 self.later(Tick::Stats, 0);
             }
