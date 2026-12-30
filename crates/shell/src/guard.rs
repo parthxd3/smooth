@@ -91,12 +91,46 @@ pub fn alone() -> bool {
         ours
     }
 }
+/// Needs fewer rights than waiting.
+fn alive(pid: u32) -> bool {
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut code = 0;
+        let ok = GetExitCodeProcess(p, &mut code).is_ok();
+        let _ = CloseHandle(p);
+        ok && code == STILL_ACTIVE.0 as u32
+    }
+}
 /// Wait for a process to end, but not for longer than that.
 pub fn ended(pid: u32, time: Duration) -> bool {
     unsafe {
-        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return true };
+        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            // One that runs as administrator does not let others wait for it, but they may ask.
+            let since = std::time::Instant::now();
+            while alive(pid) {
+                if since.elapsed() > time {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            return true;
+        };
         let gone = WaitForSingleObject(p, time.as_millis() as u32) == WAIT_OBJECT_0;
         let _ = CloseHandle(p);
         gone
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn asks_whether_a_program_still_runs() {
+        assert!(alive(std::process::id()));
+        let mut p = Command::new("cmd.exe").args(["/C", "exit 0"]).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
+        let pid = p.id();
+        p.wait().unwrap();
+        // Its handle is still held here, so the number is not somebody else's yet.
+        assert!(!alive(pid) && ended(pid, Duration::from_secs(1)));
     }
 }

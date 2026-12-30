@@ -31,6 +31,20 @@ pub struct Stats {
     /// Bytes per second.
     pub down: f64,
     pub up: f64,
+    /// Bytes since the first look, however long ago the last one was: Windows counts on while nobody watches.
+    pub down_total: u64,
+    pub up_total: u64,
+    /// Each logical processor, 0–1. Only measured when asked for.
+    pub cores: Vec<f32>,
+    /// The graphics card, also only when asked for.
+    pub gpu: Option<Gpu>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Gpu {
+    /// 0–1.
+    pub load: f32,
+    pub used: u64,
+    pub total: u64,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Process {
@@ -43,13 +57,25 @@ pub struct Process {
 pub struct Sampler {
     cpu: (u64, u64),
     net: Option<(u64, u64, Instant)>,
+    /// What Windows had counted when this started.
+    net_first: Option<(u64, u64)>,
+    /// Idle time and time of each logical processor at the last look.
+    cores: Vec<(i64, i64)>,
     /// Idle time and clock of each drive, by its number.
     drives: HashMap<u32, (i64, i64)>,
     /// `(creation_time, kernel + user)` per PID for `top()`.
     per_process: HashMap<u32, (u64, u64)>,
     process_total: u64,
     top_at: Option<Instant>,
+    /// The disks as they were read last, and when.
+    disks: Option<(Instant, Vec<Disk>)>,
+    /// How often they were really read.
+    disk_reads: u32,
 }
+
+/// How long the room on the disks counts as known. It is shown in whole gigabytes and changes slowly, and asking
+/// goes to every drive; how busy they are is another matter and is asked every time.
+const DISKS_EVERY: Duration = Duration::from_secs(10);
 
 /// Every process that runs this file.
 pub fn pids_of(exe: &str) -> Vec<u32> {
@@ -87,11 +113,38 @@ fn cpu_times() -> (u64, u64) {
     (ft(i), ft(k) + ft(u))
 }
 
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQuerySystemInformation(class: u32, info: *mut core::ffi::c_void, len: u32, used: *mut u32) -> i32;
+}
+/// What Windows keeps of one logical processor, in 100 ns. Kernel time includes idle time.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CoreTimes {
+    idle: i64,
+    kernel: i64,
+    user: i64,
+    dpc: i64,
+    interrupt: i64,
+    interrupts: u32,
+}
+/// Idle time and time of each logical processor, of the group this runs in: up to 64 of them.
+fn core_times() -> Vec<(i64, i64)> {
+    const PROCESSOR_PERFORMANCE: u32 = 8;
+    let mut all = [CoreTimes::default(); 64];
+    let mut used = 0u32;
+    let ok = unsafe { NtQuerySystemInformation(PROCESSOR_PERFORMANCE, all.as_mut_ptr() as _, size_of_val(&all) as u32, &mut used) } >= 0;
+    if !ok {
+        return vec![];
+    }
+    all[..(used as usize / size_of::<CoreTimes>()).min(all.len())].iter().map(|c| (c.idle, c.kernel + c.user)).collect()
+}
+
 impl Sampler {
-    pub fn sample(&mut self, disks: bool, disk_activity: bool) -> Stats {
+    pub fn sample(&mut self, disks: bool, disk_activity: bool, cores: bool) -> Stats {
         let (idle, total) = cpu_times();
         let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
-        let first = self.cpu.1 == 0;
+        let first_look = self.cpu.1 == 0;
         self.cpu = (idle, total);
         let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         unsafe {
@@ -105,13 +158,53 @@ impl Sampler {
             (down, up) = (rx.saturating_sub(r0) as f64 / s, tx.saturating_sub(t0) as f64 / s);
         }
         self.net = Some((rx, tx, now));
-        let mut list = if disks { self::disks() } else { vec![] };
+        // A counter that went back belongs to another interface: begin again there.
+        let first = *self.net_first.get_or_insert((rx, tx));
+        if rx < first.0 || tx < first.1 {
+            self.net_first = Some((rx, tx));
+        }
+        let first = self.net_first.unwrap_or((rx, tx));
+        let (down_total, up_total) = (rx - first.0, tx - first.1);
+        let mut list = match &self.disks {
+            _ if !disks => {
+                self.disks = None;
+                vec![]
+            }
+            Some((at, known)) if !disk_activity && now - *at < DISKS_EVERY => known.clone(),
+            _ => {
+                let read = self::disks();
+                self.disk_reads += 1;
+                self.disks = Some((now, read.clone()));
+                read
+            }
+        };
         if disk_activity && !list.is_empty() {
             self.activity(&mut list);
         } else {
             self.drives.clear();
         }
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up }
+        let cores = if cores {
+            let now = core_times();
+            // The first look has nothing to compare with, and neither has one after processors came or went.
+            let load = if now.len() == self.cores.len() { self.cores.iter().zip(&now).map(|(was, now)| busy(*was, *now)).collect() } else { vec![0.0; now.len()] };
+            self.cores = now;
+            load
+        } else {
+            self.cores.clear();
+            vec![]
+        };
+        Stats {
+            cpu: if first_look || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 },
+            mem_used: m.ullTotalPhys - m.ullAvailPhys,
+            mem_total: m.ullTotalPhys,
+            disks: list,
+            down,
+            up,
+            down_total,
+            up_total,
+            cores,
+            gpu: None,
+        }
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -282,10 +375,49 @@ mod tests {
         assert!(s.top_at.is_none());
     }
     #[test]
+    fn every_processor_is_measured() {
+        let n = std::thread::available_parallelism().unwrap().get().min(64);
+        let mut s = Sampler::default();
+        // Nothing to compare the first look with.
+        assert_eq!(s.sample(false, false, true).cores, vec![0.0; n]);
+        let mut x = 0u64;
+        let until = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < until {
+            x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+        }
+        let cores = s.sample(false, false, true).cores;
+        assert_eq!(cores.len(), n);
+        assert!(cores.iter().all(|c| (0.0..=1.0).contains(c)), "{cores:?}");
+        // This test itself kept one of them busy.
+        assert!(cores.iter().any(|c| *c > 0.2), "{cores:?}");
+        assert!(s.sample(false, false, false).cores.is_empty());
+    }
+    #[test]
+    fn the_room_on_the_disks_is_not_asked_for_every_time() {
+        let mut s = Sampler::default();
+        let first = s.sample(true, false, false).disks;
+        let again = s.sample(true, false, false).disks;
+        assert_eq!((s.disk_reads, &first), (1, &again));
+        // Whoever looks at how busy they are has opened the panel, and gets it fresh.
+        s.sample(true, true, false);
+        assert_eq!(s.disk_reads, 2);
+        s.sample(true, false, false);
+        assert_eq!(s.disk_reads, 2);
+        // What is ten seconds old is asked for again.
+        s.disks.as_mut().unwrap().0 -= DISKS_EVERY;
+        s.sample(true, false, false);
+        assert_eq!(s.disk_reads, 3);
+        // Nobody shows them: nothing is kept, and the next one who does starts afresh.
+        assert!(s.sample(false, false, false).disks.is_empty());
+        assert!(s.disks.is_none());
+        s.sample(true, false, false);
+        assert_eq!(s.disk_reads, 4);
+    }
+    #[test]
     fn sample_skips_disks_and_clears_drive_history_when_unused() {
         let mut s = Sampler::default();
         s.drives.insert(0, (10, 20));
-        let out = s.sample(false, false);
+        let out = s.sample(false, false, true);
         assert!(out.disks.is_empty());
         assert!(s.drives.is_empty());
     }

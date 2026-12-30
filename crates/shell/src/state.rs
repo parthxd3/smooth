@@ -36,6 +36,8 @@ pub enum What {
     Switcher,
     Quick(Quick),
     Widget(Island),
+    /// One of the widgets that lie on the desktop.
+    Desk(smooth_core::config::Gadget),
     Weather,
     /// The windows of one app.
     Windows(String),
@@ -45,6 +47,8 @@ pub enum What {
     Tip(String),
     Settings(Page),
     Welcome(u8),
+    /// Films and pictures of the screen.
+    Capture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +68,20 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
+    /// One window: what its own title bar offers, and a little more.
+    Window(isize),
+    /// The bars kept under a name.
+    Profiles,
+    /// A widget on the desktop.
+    Desk(smooth_core::config::Gadget),
+    /// When the bar changes to a profile by itself.
+    When(usize),
+    /// What a corner of the screen does.
+    Corner(usize),
+    /// Where on its screen a window can go.
+    Snap(isize),
+    /// How much of a window can be seen.
+    Opacity(isize),
     /// A program in the lists of the memory and processor panels, by its file.
     Process(String),
     Bar,
@@ -88,9 +106,29 @@ pub enum Page {
     Feeds,
     Privacy,
     About,
+    Desktop,
+    Capture,
+    Windows,
+    Startup,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 15] = [
+        Page::General,
+        Page::Look,
+        Page::Bar,
+        Page::Desktop,
+        Page::Home,
+        Page::Capture,
+        Page::Search,
+        Page::Alerts,
+        Page::Keys,
+        Page::Windows,
+        Page::Startup,
+        Page::Ai,
+        Page::Feeds,
+        Page::Privacy,
+        Page::About,
+    ];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,6 +153,20 @@ pub enum Field {
     Limits,
     Name,
     Font,
+    /// A colour of one's own for the accent, as `#rrggbb`.
+    Accent,
+    /// A shortcut of one's own: `Win+Alt+T = wt.exe`.
+    Shortcut,
+    /// A quick note.
+    Jot,
+    /// The name the bar is kept under.
+    Profile,
+    /// The command of the island of one's own.
+    Script,
+    /// A text to have at hand.
+    Snippet,
+    /// Where films go.
+    CaptureFolder,
     Filter,
     /// The search in what was copied.
     Clips,
@@ -129,6 +181,9 @@ pub enum Slide {
     Tint,
     IconSize,
 }
+
+/// Where a window of an app was: the app, the place in pixels, and whether it was large.
+pub type Place = (String, (i32, i32, i32, i32), bool);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -177,6 +232,43 @@ pub enum Act {
     Window(isize),
     ShowDesktop,
     CloseWindow(isize),
+    Minimize(isize),
+    /// Maximise, or back from it.
+    Zoom(isize),
+    /// Keep above the other windows, or no longer.
+    OnTop(isize),
+    RunDialog,
+    /// Change the bar to one kept under a name.
+    Profile(usize),
+    /// Put a widget on the desktop, or take it away.
+    Gadget(smooth_core::config::Gadget),
+    /// Send it to the next screen.
+    GadgetScreen(smooth_core::config::Gadget),
+    /// Run the command of the island of one's own again.
+    Script,
+    /// Remember where the windows are, and put them back there.
+    SaveLayout,
+    RestoreLayout,
+    MinimizeOthers(isize),
+    /// Something Windows only does for its own shortcut.
+    Does(smooth_platform::keys::Does),
+    /// Begin a film of the screen or end it, save the last seconds, take a picture.
+    Record,
+    SaveReplay,
+    Picture,
+    /// Keep the last seconds from now on, or no longer; hear the microphone or not.
+    KeepReplay,
+    CaptureMic,
+    CaptureFolder,
+    /// Keep the computer awake, or let it rest again.
+    Awake,
+    DesktopIcons,
+    /// Throw a quick note away.
+    Jot(usize),
+    Snap(isize, smooth_core::layout::Snap),
+    NextScreen(isize),
+    /// In percent.
+    Opacity(isize, u8),
     Media(os::media::Cmd),
     Timer(i64),
     Focus,
@@ -229,6 +321,13 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    /// Change an option of Windows: to that, or to the other.
+    Tweak(os::tweaks::Tweak, Option<bool>),
+    Level(os::tweaks::Level, i32),
+    /// Whether something starts with Windows, by its place in the list.
+    Startup(usize, bool),
+    /// Copy this program to where installed ones are, and go on from there.
+    Install,
     Claude(Claude),
     /// Ask for a new version now.
     LookForUpdate,
@@ -285,6 +384,17 @@ pub enum To {
     /// A thread of T3 Code.
     Thread(String),
     Update,
+    /// A film or a picture; without a name, the panel that makes them.
+    File(String),
+}
+
+/// The state of films of the screen.
+#[derive(Clone, Debug, Default)]
+pub struct Capture {
+    /// Since when one is being made.
+    pub since: Option<Instant>,
+    /// The newest ones.
+    pub films: Vec<String>,
 }
 
 /// What is known about new versions.
@@ -391,6 +501,19 @@ pub struct State {
     pub cpu: VecDeque<f32>,
     pub traffic: VecDeque<(f32, f32)>,
     pub top: Vec<os::stats::Process>,
+    /// Quick notes, the newest first.
+    pub jots: Vec<String>,
+    /// What the command of one's own said last.
+    pub script: String,
+    pub capture: Capture,
+    /// The computer is kept awake.
+    pub awake: bool,
+    /// The icons of the desktop are to be seen; unknown without a desktop.
+    pub desk_icons: Option<bool>,
+    /// Where the windows were when their places were remembered: app, place, large.
+    pub places: Vec<Place>,
+    /// The charge of the battery as it changed since Smooth started: local time and percent.
+    pub charge: VecDeque<(i64, u8)>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -440,6 +563,12 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// What starts with Windows, once it was looked up.
+    pub startup: Option<Vec<os::startup::Item>>,
+    /// How the options of Windows stood when the settings were opened.
+    pub windows: os::tweaks::Now,
+    /// This is the installed copy.
+    pub installed: bool,
 }
 
 impl State {
@@ -482,6 +611,13 @@ impl State {
             cpu: Default::default(),
             traffic: Default::default(),
             top: vec![],
+            jots: vec![],
+            script: String::new(),
+            capture: Capture::default(),
+            awake: false,
+            desk_icons: None,
+            places: vec![],
+            charge: VecDeque::new(),
             notes: vec![],
             notes_denied: false,
             toast: None,
@@ -521,6 +657,9 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            startup: None,
+            windows: Default::default(),
+            installed: true,
         }
     }
     pub fn today(&self) -> Date {
@@ -662,6 +801,29 @@ impl State {
         v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
+    }
+    /// What is still to come today and what tomorrow brings: whether it is tomorrow, when, whether it takes the whole day, what and where.
+    pub fn upcoming(&self) -> Vec<(bool, i64, bool, String, String)> {
+        let today = self.today();
+        let mut v = vec![];
+        for (later, day, most) in [(false, today, 5), (true, today.add(1), 3)] {
+            let (a, b) = (day.at(0), day.add(1).at(0));
+            // One's own without a time is written down for the day; with one it stays for a quarter of an hour after it began.
+            let whole = |e: &(i64, i64, String, String, Option<usize>)| if e.4.is_some() { e.0 == a } else { e.0 <= a && e.1 >= b };
+            let ahead = |e: &(i64, i64, String, String, Option<usize>)| later || whole(e) || if e.4.is_some() { e.0 + 900 > self.now } else { e.1 > self.now };
+            v.extend(self.agenda(day).into_iter().filter(ahead).take(most).map(|e| (later, e.0, whole(&e), e.2, e.3)));
+        }
+        v
+    }
+    /// The charge over the hours Smooth has seen, at most twelve: 48 values from 0 to 1, and when they begin.
+    pub fn charge_history(&self) -> (Vec<f32>, i64) {
+        let now = self.now;
+        let level = self.battery.map_or(0, |b| b.percent);
+        let first = self.charge.front().map_or(now, |s| s.0).clamp(now - 12 * 3600, now);
+        let span = (now - first).max(600);
+        let from = now - span;
+        let at = |t: i64| self.charge.iter().rev().find(|s| s.0 <= t).or(self.charge.front()).map_or(level, |s| s.1) as f32 / 100.0;
+        ((0..48).map(|k| at(from + span * k / 47)).collect(), from)
     }
     pub fn unread(&self) -> usize {
         self.notes.len()

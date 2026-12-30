@@ -9,6 +9,7 @@ use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
+use smooth_platform::tweaks::{Level, Tweak};
 use std::rc::Rc;
 
 pub const W: f32 = 880.0;
@@ -30,7 +31,74 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
+        Page::Desktop => (g::SCREEN, tr("Desktop widgets")),
+        Page::Capture => (g::VIDEO, tr("Capture")),
+        Page::Windows => (g::TUNE, tr("Windows options")),
+        Page::Startup => (g::POWER, tr("Startup apps")),
     }
+}
+
+/// An option of Windows, in words that need no explanation.
+pub fn tweak_name(t: Tweak) -> &'static str {
+    match t {
+        Tweak::DarkApps => tr("Dark apps"),
+        Tweak::DarkSystem => tr("Dark menus and panels of Windows"),
+        Tweak::Transparency => tr("Transparency"),
+        Tweak::AccentTitles => tr("Accent colour on title bars"),
+        Tweak::Animations => tr("Animations"),
+        Tweak::Extensions => tr("Show file extensions"),
+        Tweak::Hidden => tr("Show hidden files"),
+        Tweak::ThisPc => tr("Open at This PC"),
+        Tweak::Compact => tr("Narrow rows"),
+        Tweak::Ticks => tr("Tick boxes on files"),
+        Tweak::Follow => tr("Side list follows the open folder"),
+        Tweak::Recent => tr("Recent files on the first page"),
+        Tweak::Frequent => tr("Frequent folders on the first page"),
+        Tweak::FullMenu => tr("Full right-click menu"),
+        Tweak::IconPc => tr("This PC on the desktop"),
+        Tweak::IconBin => tr("Recycle Bin on the desktop"),
+        Tweak::IconUser => tr("Your folder on the desktop"),
+        Tweak::Snap => tr("Snap windows at the edges"),
+        Tweak::SnapLayouts => tr("Layouts on the maximise button"),
+        Tweak::SnapSuggest => tr("Suggest a window for the other half"),
+        Tweak::Shake => tr("Shake a window to minimise the others"),
+        Tweak::DragContent => tr("Show windows while dragging them"),
+        Tweak::Precision => tr("Pointer acceleration"),
+        Tweak::HidePointer => tr("Hide the pointer while typing"),
+        Tweak::FindPointer => tr("Ctrl shows where the pointer is"),
+        Tweak::PointToActivate => tr("Pointing at a window activates it"),
+        Tweak::PrintScreen => tr("Print Screen opens the Snipping Tool"),
+        Tweak::StickyKeys => tr("Sticky keys after Shift five times"),
+        Tweak::Tips => tr("Tips and suggestions"),
+        Tweak::Ads => tr("Personalised ads"),
+        Tweak::Reminders => tr("Reminders to finish setting up"),
+    }
+}
+
+pub fn when_name(w: smooth_core::config::When) -> &'static str {
+    use smooth_core::config::When;
+    match w {
+        When::Never => tr("Only when chosen"),
+        When::OnBattery => tr("On battery"),
+        When::PluggedIn => tr("Plugged in"),
+        When::QuietHours => tr("In the quiet hours"),
+        When::Daytime => tr("Outside the quiet hours"),
+    }
+}
+pub fn corner_name(c: smooth_core::config::Corner) -> &'static str {
+    use smooth_core::config::Corner;
+    match c {
+        Corner::Nothing => tr("Nothing"),
+        Corner::Desktop => tr("Show desktop"),
+        Corner::Start => tr("Start"),
+        Corner::Home => tr("Home"),
+        Corner::Quick => tr("Quick settings"),
+        Corner::Windows => tr("All windows"),
+        Corner::Lock => tr("Lock"),
+    }
+}
+pub fn corner_place(k: usize) -> &'static str {
+    [tr("Top left"), tr("Top right"), tr("Bottom left"), tr("Bottom right")][k.min(3)]
 }
 
 pub fn draw(ui: &mut Ui, p: Page) {
@@ -43,8 +111,9 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(10.0);
     ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
+    let row = (nav.h / Page::ALL.len() as f32).min(40.0);
     for x in Page::ALL {
-        let r = nav.cut_top(40.0).inset(0.0, 1.5);
+        let r = nav.cut_top(row).inset(0.0, 1.5);
         let on = x == p;
         let (gl, name) = page(x);
         if on {
@@ -152,6 +221,74 @@ impl List<'_, '_, '_> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
+    /// A time of day, moved by half an hour with the arrows on its sides.
+    fn stepper(&mut self, title: &str, value: &str, f: fn(&mut Config, i32)) {
+        self.steps(title, value, [-30, 30].map(|by| Act::Set(Rc::new(move |c| f(c, by)))));
+    }
+    /// Something that starts with Windows.
+    fn startup(&mut self, n: usize, i: &smooth_platform::startup::Item) {
+        use smooth_platform::startup::Place;
+        let app = i.key.split('\\').next().filter(|_| i.place == Place::Package).and_then(|family| self.ui.st.apps.iter().find(|a| a.id.split('!').next() == Some(family) && a.id.contains('!')));
+        let name = app.map_or(i.name.as_str(), |a| a.name.as_str());
+        let mut sub = vec![];
+        if i.gone {
+            sub.push(tr("The program is no longer there").to_string());
+        } else if let Some((memory, time)) = i.running {
+            sub.push(tr("Running, with {} of memory").replace("{}", &bytes(memory)));
+            if time > 0 {
+                sub.push(tr("{} of processor time").replace("{}", &smooth_core::i18n::exact(time as i64)));
+            }
+        }
+        if i.place.shared() {
+            sub.push(tr("For everyone").into());
+        }
+        let r = self.a.cut_top(62.0).inset(0.0, 3.0);
+        if self.dry {
+            return;
+        }
+        let c = self.ui.c;
+        self.ui.p.fill(r, ROW_RADIUS, c.card);
+        let mut q = r.inset(ROW_PAD, 0.0);
+        let icon = q.cut_left(28.0).center(28.0, 28.0);
+        self.ui.picture(&if i.gone { IconRef::Glyph(g::APPS) } else { app.map_or(IconRef::File(i.program.clone()), |a| IconRef::App(a.id.clone())) }, icon);
+        q.cut_left(12.0);
+        let w = q.w - 58.0;
+        let sub = sub.join(" · ");
+        if sub.is_empty() {
+            self.ui.text(name, rect(q.x, q.y, w, q.h), 13.5, 400, c.text);
+        } else {
+            self.ui.text(name, rect(q.x, q.y + 9.0, w, 20.0), 13.5, 400, c.text);
+            self.ui.text(&sub, rect(q.x, q.y + 29.0, w, 18.0), 12.0, 400, c.faint);
+        }
+        self.ui.toggle(r, ROW_PAD, ROW_RADIUS, i.on, name, Act::Startup(n, !i.on));
+    }
+    fn tweak(&mut self, t: Tweak, sub: &str) {
+        let on = self.ui.st.windows.on.contains(&t);
+        self.switch(tweak_name(t), sub, on, Act::Tweak(t, Some(!on)));
+    }
+    fn level(&mut self, title: &str, l: Level) {
+        let Some(n) = self.ui.st.windows.levels.iter().find(|x| x.0 == l).map(|x| x.1) else { return };
+        let by = if l == Level::KeyRepeat { 4 } else { 1 };
+        self.steps(title, &n.to_string(), [-by, by].map(|by| Act::Level(l, n + by)));
+    }
+    fn steps(&mut self, title: &str, value: &str, [less, more]: [Act; 2]) {
+        let Some(q) = self.row(title, "", 150.0) else { return };
+        let mut r = rect(q.right() - 150.0, q.cy() - 16.0, 150.0, 32.0);
+        self.ui.p.fill(r, 16.0, self.ui.c.track);
+        for (side, glyph, act, sign) in [(r.cut_left(32.0), g::LEFT, less, "−"), (r.cut_right(32.0), g::RIGHT, more, "+")] {
+            self.ui.icon_button(side, glyph, &format!("{title} {sign}"), act);
+        }
+        self.ui.center(value, r, 13.0, 600, self.ui.c.text);
+    }
+    /// A shortcut and what it does.
+    fn keys(&mut self, k: &str, t: &str) {
+        if let Some(q) = self.row(t, "", 190.0) {
+            let w = self.ui.p.measure(k, 12.5, 600) + 20.0;
+            let r = rect(q.right() - w, q.cy() - 13.0, w, 26.0);
+            self.ui.p.fill(r, 8.0, self.ui.c.track);
+            self.ui.center(k, r, 12.5, 600, self.ui.c.dim);
+        }
+    }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
@@ -191,6 +328,10 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Agenda => tr("Agenda"),
+        Island::Battery => tr("Battery"),
+        Island::Jots => tr("Quick notes"),
+        Island::Script => tr("Your command"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }
@@ -209,7 +350,16 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
+            l.section(tr("Corners of the screen"));
+            let widest = smooth_core::config::Corner::ALL.iter().map(|c| l.ui.p.measure(corner_name(*c), 13.0, 600)).fold(0.0, f32::max);
+            for (k, does) in cfg.general.corners.iter().enumerate() {
+                l.select(corner_place(k), "", corner_name(*does), widest, Menu::Corner(k));
+            }
+            l.note(tr("Rest the pointer in a corner for a moment. Nothing happens over a game or a video in full screen."));
             l.section("Windows");
+            if !st.installed {
+                l.button(tr("Install Smooth"), tr("In a fixed place, where Windows and updates find it"), tr("Install"), Act::Install);
+            }
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
@@ -227,7 +377,14 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
             accent(l);
+            l.field(tr("Your own colour"), "", Field::Accent, "#7aa2f7");
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
+            l.section(tr("Shape"));
+            {
+                use smooth_core::config::{Corners, Shadows};
+                l.pick(tr("Corners"), "", picks!(cfg.look.corners, look.corners; tr("Round") => Corners::Round, tr("Soft") => Corners::Soft, tr("Square") => Corners::Square));
+                l.pick(tr("Shadows"), "", picks!(cfg.look.shadows, look.shadows; tr("None") => Shadows::None, tr("Light") => Shadows::Soft, tr("Deep") => Shadows::Deep));
+            }
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
@@ -238,6 +395,39 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Bar => {
+            l.section(tr("Profiles"));
+            for (n, p) in cfg.bar.profiles.iter().enumerate() {
+                let (use_it, on) = (tr("Use"), p.order == cfg.bar.order);
+                let w = l.ui.p.measure(use_it, 13.0, 600) + 32.0;
+                let when = when_name(p.when);
+                let ww = (l.ui.p.measure(when, 12.5, 600) + 44.0).min(210.0);
+                if let Some(q) = l.row(&p.name, "", w + 48.0 + ww) {
+                    // When the bar becomes this one by itself.
+                    let r = rect(q.right() - 48.0 - w - ww, q.cy() - 16.0, ww, 32.0);
+                    l.ui.p.icon(g::DOWN, rect(r.right() - 26.0, r.y, 20.0, r.h), 11.0, l.ui.c.dim);
+                    l.ui.button(rect(r.x, r.y, r.w, r.h), None, when, Kind::Quiet, Act::Open(What::Menu(Menu::When(n)))).detail = p.name.clone();
+                    let name = p.name.clone();
+                    l.ui.icon_button(
+                        rect(q.right() - 32.0, q.cy() - 16.0, 32.0, 32.0),
+                        g::DELETE,
+                        &format!("{}: {}", tr("Remove"), p.name),
+                        Act::Set(Rc::new(move |c| c.bar.profiles.retain(|x| x.name != name))),
+                    );
+                    let r = rect(q.right() - 40.0 - w, q.cy() - 16.0, w, 32.0);
+                    if on {
+                        l.ui.p.icon(g::CHECK, r, 14.0, l.ui.c.accent);
+                    } else {
+                        l.ui.button(r, None, use_it, Kind::Normal, Act::Profile(n)).detail = p.name.clone();
+                    }
+                }
+            }
+            l.field(tr("Save this bar as"), tr("A name, such as Work or Games"), Field::Profile, "");
+            l.section(tr("Your command"));
+            l.field(tr("Command"), tr("Its first line of output is shown on the bar"), Field::Script, "echo hello");
+            l.stepper(tr("Runs every"), &smooth_core::i18n::exact(cfg.bar.script_every as i64), |c, by| {
+                let step = if c.bar.script_every as i32 + by > 60 || (c.bar.script_every == 60 && by > 0) { 60 } else { 5 };
+                c.bar.script_every = (c.bar.script_every as i32 + by * step).clamp(5, 3600) as u32
+            });
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -286,6 +476,14 @@ fn rows(l: &mut List, p: Page) {
                 l.button(&st.app_name(id), tr("Hidden from the bar"), tr("Show again"), Act::Set(Rc::new(move |c| c.bar.hidden_apps.retain(|x| *x != k))));
             }
         }
+        Page::Desktop => {
+            l.section(tr("On the desktop"));
+            for gadget in smooth_core::config::Gadget::ALL {
+                let on = cfg.desk.widgets.iter().any(|p| p.gadget == *gadget);
+                l.switch(super::desk::name(*gadget), "", on, Act::Gadget(*gadget));
+            }
+            l.note(tr("They lie on the main screen, under your windows. Drag one to move it; a right-click takes it away."));
+        }
         Page::Home => {
             l.section(tr("What the pill opens"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
@@ -308,12 +506,110 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            l.section(tr("Texts at hand"));
+            for line in &cfg.search.snippets {
+                let Some((name, text)) = smooth_core::config::snippet(line) else { continue };
+                let gone = line.clone();
+                l.button(name, text, tr("Remove"), Act::Set(Rc::new(move |c| c.search.snippets.retain(|x| *x != gone))));
+            }
+            l.field(tr("Add a text"), tr("A name of one word, an equals sign, and the text"), Field::Snippet, "sig = Kind regards");
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
+            l.note(tr("“10 km in mi” converts units, a colon and a word finds an emoji, and the name of a text at hand copies it."));
+        }
+        Page::Capture => {
+            l.section(tr("Video"));
+            l.pick(tr("Frames per second"), "", picks!(cfg.capture.fps, capture.fps; "30" => 30, "60" => 60, "120" => 120));
+            l.pick(tr("Size"), "", picks!(cfg.capture.height, capture.height; tr("Original") => 0, "1440p" => 1440, "1080p" => 1080, "720p" => 720));
+            l.pick(tr("Quality"), tr("Better video takes more space"), picks!(cfg.capture.quality, capture.quality; tr("Small") => 0, tr("Good") => 1, tr("Best") => 2));
+            l.toggle(tr("Show the pointer"), "", cfg.capture.cursor, |c| c.capture.cursor ^= true);
+            l.section(tr("Sound"));
+            l.toggle(tr("What the computer plays"), "", cfg.capture.sound, |c| c.capture.sound ^= true);
+            l.toggle(tr("Microphone"), "", cfg.capture.mic, |c| c.capture.mic ^= true);
+            l.section(tr("Instant replay"));
+            l.toggle(tr("Keep the last seconds"), tr("Only in memory, until you save them"), cfg.capture.keep, |c| c.capture.keep ^= true);
+            l.pick(tr("How long"), "", picks!(cfg.capture.keep_seconds, capture.keep_seconds; "15 s" => 15, "30 s" => 30, "1 min" => 60, "2 min" => 120, "5 min" => 300));
+            l.section(tr("Shortcuts"));
+            l.toggle(tr("Open with Alt + Z"), tr("Some editors use it to wrap lines"), cfg.capture.alt_z, |c| c.capture.alt_z ^= true);
+            l.toggle(tr("Take the keys of the Game Bar"), tr("Also in games"), cfg.capture.keys, |c| c.capture.keys ^= true);
+            for (k, t) in [
+                ("Win + Alt + C", tr("Capture")),
+                ("Win + Alt + R", tr("Begin or end a recording")),
+                ("Win + Alt + G", tr("Save the replay")),
+                ("Win + Alt + PrtScn", tr("Take a screenshot")),
+                ("Win + Alt + M", tr("Microphone on or off")),
+            ] {
+                l.keys(k, t);
+            }
+            l.section(tr("Folder"));
+            l.button(tr("Recordings and screenshots"), &super::capture::folder(cfg), tr("Open"), Act::CaptureFolder);
+            l.field(tr("Another folder"), "", Field::CaptureFolder, "D:\\Videos");
+        }
+        Page::Windows => {
+            l.note(tr("These belong to Windows itself. They stay as they are when Smooth is gone."));
+            l.section(tr("Appearance"));
+            for t in [Tweak::DarkApps, Tweak::DarkSystem, Tweak::Transparency, Tweak::AccentTitles, Tweak::Animations] {
+                l.tweak(t, "");
+            }
+            l.section(tr("File Explorer"));
+            l.tweak(Tweak::FullMenu, tr("Without “Show more options”, once Explorer has restarted"));
+            for t in [Tweak::Extensions, Tweak::Hidden, Tweak::ThisPc, Tweak::Compact, Tweak::Ticks, Tweak::Follow, Tweak::Recent, Tweak::Frequent] {
+                l.tweak(t, "");
+            }
+            l.section(tr("Desktop icons"));
+            for t in [Tweak::IconPc, Tweak::IconBin, Tweak::IconUser] {
+                l.tweak(t, "");
+            }
+            l.section(tr("Moving windows"));
+            for t in [Tweak::Snap, Tweak::SnapLayouts, Tweak::SnapSuggest, Tweak::Shake, Tweak::DragContent] {
+                l.tweak(t, "");
+            }
+            l.section(tr("Mouse and keyboard"));
+            l.level(tr("Pointer speed"), Level::Pointer);
+            l.level(tr("Lines for each turn of the wheel"), Level::Wheel);
+            l.level(tr("How fast a held key repeats"), Level::KeyRepeat);
+            for t in [Tweak::Precision, Tweak::HidePointer, Tweak::FindPointer, Tweak::PointToActivate, Tweak::PrintScreen, Tweak::StickyKeys] {
+                l.tweak(t, "");
+            }
+            l.section(tr("Less noise"));
+            l.tweak(Tweak::Tips, tr("In Start, in Settings, in Explorer and on the lock screen"));
+            l.tweak(Tweak::Ads, "");
+            l.tweak(Tweak::Reminders, "");
+            l.section(tr("More in Windows"));
+            l.button(tr("Restart Explorer"), tr("Closes its folder windows. Some of these need it"), tr("Restart"), Act::RestartExplorer);
+            for (name, page) in [
+                (tr("Display"), "display"),
+                (tr("Sound"), "sound"),
+                (tr("Startup apps"), "startupapps"),
+                (tr("Default apps"), "defaultapps"),
+                (tr("Installed apps"), "appsfeatures"),
+                (tr("Windows Update"), "windowsupdate"),
+            ] {
+                l.button(name, "", tr("Open"), Act::Url(format!("ms-settings:{page}")));
+            }
+        }
+        Page::Startup => {
+            l.note(tr("Each of these makes signing in a little slower. Switching one off removes nothing; you can still open it yourself."));
+            let Some(all) = &st.startup else { return };
+            for on in [true, false] {
+                let some: Vec<_> = all.iter().enumerate().filter(|(_, i)| i.on == on).collect();
+                if !some.is_empty() {
+                    l.section(&format!("{} · {}", if on { tr("Starts with Windows") } else { tr("Switched off") }, some.len()));
+                }
+                for (n, i) in some {
+                    l.startup(n, i);
+                }
+            }
+            l.note(tr("Services and scheduled tasks are not listed. For what starts for everyone, Windows asks for an administrator."));
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            l.toggle(tr("Quiet hours"), tr("Do not disturb switches on by itself"), cfg.alerts.quiet_hours, |c| c.alerts.quiet_hours ^= true);
+            if cfg.alerts.quiet_hours {
+                l.stepper(tr("From"), &st.clock(cfg.alerts.quiet_from as i64), |c, by| c.alerts.quiet_from = (c.alerts.quiet_from as i32 + by).rem_euclid(1440) as u32);
+                l.stepper(tr("Until"), &st.clock(cfg.alerts.quiet_to as i64), |c, by| c.alerts.quiet_to = (c.alerts.quiet_to as i32 + by).rem_euclid(1440) as u32);
+            }
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
@@ -345,6 +641,24 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle(tr("More shortcuts"), "Win+C, Win+W, Win+J, Win+Y, Win+Shift+C, Win+Shift+T, Win+Shift+F, Win+Alt+0…9", cfg.general.more_keys, |c| c.general.more_keys ^= true);
+            l.section(tr("Mouse"));
+            l.toggle(tr("Drag windows from anywhere"), tr("Hold Win: the left button moves, the right one resizes"), cfg.mouse.drag, |c| c.mouse.drag ^= true);
+            l.toggle(tr("Win and the wheel change the volume"), "", cfg.mouse.win_wheel, |c| c.mouse.win_wheel ^= true);
+            l.pick(
+                tr("Wheel over the bar"),
+                "",
+                picks!(cfg.mouse.bar_wheel, mouse.bar_wheel; tr("Volume") => BarWheel::Volume, tr("Desktops") => BarWheel::Desktops, tr("Nothing") => BarWheel::Nothing),
+            );
+            l.section(tr("Your own shortcuts"));
+            for line in &cfg.general.shortcuts {
+                let Some(b) = smooth_core::binds::parse(line) else { continue };
+                let gone = line.clone();
+                l.button(&b.keys, &b.target, tr("Remove"), Act::Set(Rc::new(move |c| c.general.shortcuts.retain(|x| *x != gone))));
+            }
+            l.field(tr("Add a shortcut"), tr("Keys with Win, an equals sign, and what to open"), Field::Shortcut, "Win+Alt+T = wt.exe");
+            l.note(tr("A program, a file, a folder or an address opens. These names do what Smooth does itself:"));
+            l.note(smooth_core::binds::NAMES);
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
@@ -355,16 +669,22 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + B", tr("Apps in the background")),
                 ("Win + V", tr("What you copied")),
                 ("Win + Ctrl + V", tr("Sound")),
+                ("Win + C", tr("Home panel")),
+                ("Win + J", tr("To do")),
+                ("Win + W", tr("Weather")),
+                ("Win + Y", tr("Screen time")),
+                ("Win + Shift + C", tr("Colour picker")),
+                ("Win + Shift + T", tr("Keep on top")),
+                ("Win + Shift + F", tr("Focus")),
+                ("Win + Alt + 1 2 3", tr("Snap to a third")),
+                ("Win + Alt + 4 5 6 7", tr("Snap to a quarter")),
+                ("Win + Alt + 8 9", tr("Snap to two thirds")),
+                ("Win + Alt + 0", tr("Snap to the centre")),
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
             ] {
-                if let Some(q) = l.row(t, "", 190.0) {
-                    let w = l.ui.p.measure(k, 12.5, 600) + 20.0;
-                    let r = rect(q.right() - w, q.cy() - 13.0, w, 26.0);
-                    l.ui.p.fill(r, 8.0, l.ui.c.track);
-                    l.ui.center(k, r, 12.5, 600, l.ui.c.dim);
-                }
+                l.keys(k, t);
             }
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
         }

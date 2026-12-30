@@ -29,6 +29,20 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
+/// What can be done with one window.
+fn window(h: isize, minimized: bool) -> Vec<Option<Item>> {
+    use smooth_platform::wins;
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
+    let zoomed = wins::zoomed(h);
+    vec![
+        if minimized { i(g::WINDOW, tr("Open"), Act::Window(h)) } else { i(g::DOWN, tr("Minimise"), Act::Minimize(h)) },
+        i(if zoomed { g::BACK } else { g::UP }, if zoomed && !minimized { tr("Restore") } else { tr("Maximise") }, Act::Zoom(h)),
+        i(if wins::topmost(h) { g::CHECK } else { NONE }, tr("Keep on top"), Act::OnTop(h)),
+        i(g::APPS, tr("Snap"), Act::Open(What::Menu(Menu::Snap(h)))),
+        i(g::HIDE, tr("Opacity"), Act::Open(What::Menu(Menu::Opacity(h)))),
+        i(g::DOWN, tr("Minimise the others"), Act::MinimizeOthers(h)),
+    ]
+}
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
@@ -56,6 +70,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
             v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
+            // With one window, what its title bar offers is right here.
+            if let [w] = st.windows_on(id, monitor)[..] {
+                v.push(None);
+                v.extend(window(w.hwnd, w.minimized));
+            }
             if open {
                 v.push(None);
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
@@ -86,6 +105,100 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
+        Menu::Window(h) => {
+            let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) else { return vec![] };
+            let mut v = window(*h, w.minimized);
+            if smooth_platform::wins::screens() > 1 {
+                v.push(i(g::SCREEN, tr("Move to next screen"), Act::NextScreen(*h)));
+            }
+            v.push(None);
+            v.push(i(g::COPY, tr("Copy the title"), Act::Copy(w.title.clone())));
+            if w.exe.contains(":\\") {
+                v.push(i(g::FOLDER, tr("Show in folder"), Act::Reveal(w.exe.clone())));
+            }
+            v.push(None);
+            v.push(i(g::CLOSE, tr("Close"), Act::CloseWindow(*h)));
+            if !smooth_platform::wins::is_shell(w.pid) {
+                v.push(bad(g::STOP, tr("End task"), Act::EndProcess(w.pid)));
+            }
+            v
+        }
+        Menu::Desk(gadget) => {
+            // Take this one away, or put any of the others next to it.
+            let mut v = vec![i(g::CLOSE, tr("Remove from desktop"), Act::Gadget(*gadget)), None];
+            let shown = |x: &smooth_core::config::Gadget| st.cfg.desk.widgets.iter().any(|p| p.gadget == *x);
+            v.extend(smooth_core::config::Gadget::ALL.iter().filter(|x| *x != gadget).map(|x| i(if shown(x) { g::CHECK } else { NONE }, super::desk::name(*x), Act::Gadget(*x))));
+            if smooth_platform::wins::screens() > 1 {
+                v.extend([None, i(g::RIGHT, tr("Move to next screen"), Act::GadgetScreen(*gadget))]);
+            }
+            v.extend([None, i(g::SCREEN, tr("Desktop widgets"), Act::Open(What::Settings(Page::Desktop)))]);
+            v
+        }
+        Menu::When(n) => {
+            use smooth_core::config::When;
+            let now = st.cfg.bar.profiles.get(*n).map(|p| p.when);
+            let n = *n;
+            When::ALL
+                .iter()
+                .map(|w| {
+                    let w = *w;
+                    let set = Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| {
+                        if let Some(p) = c.bar.profiles.get_mut(n) {
+                            p.when = w;
+                        }
+                    }));
+                    i(if now == Some(w) { g::CHECK } else { NONE }, super::settings::when_name(w), set)
+                })
+                .collect()
+        }
+        Menu::Corner(k) => {
+            use smooth_core::config::Corner;
+            let k = (*k).min(3);
+            let now = st.cfg.general.corners[k];
+            Corner::ALL
+                .iter()
+                .map(|x| {
+                    let x = *x;
+                    i(if now == x { g::CHECK } else { NONE }, super::settings::corner_name(x), Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.general.corners[k] = x)))
+                })
+                .collect()
+        }
+        Menu::Profiles => {
+            let mut v: Vec<_> = st.cfg.bar.profiles.iter().enumerate().map(|(n, p)| i(if p.order == st.cfg.bar.order { g::CHECK } else { NONE }, &p.name, Act::Profile(n))).collect();
+            if !v.is_empty() {
+                v.push(None);
+            }
+            v.push(i(g::ADD, tr("Save this bar…"), Act::Open(What::Settings(Page::Bar))));
+            v
+        }
+        Menu::Snap(h) => {
+            use smooth_core::layout::Snap::*;
+            let to = |label: &str, s| i(NONE, label, Act::Snap(*h, s));
+            vec![
+                to(tr("Left half"), Left),
+                to(tr("Right half"), Right),
+                None,
+                to(tr("Top left"), TopLeft),
+                to(tr("Top right"), TopRight),
+                to(tr("Bottom left"), BottomLeft),
+                to(tr("Bottom right"), BottomRight),
+                None,
+                to(tr("Left third"), ThirdLeft),
+                to(tr("Middle third"), ThirdMiddle),
+                to(tr("Right third"), ThirdRight),
+                to(tr("Left two thirds"), TwoThirdsLeft),
+                to(tr("Right two thirds"), TwoThirdsRight),
+                None,
+                to(tr("Centre"), Centre),
+            ]
+        }
+        Menu::Opacity(h) => {
+            let now = smooth_platform::wins::opacity(*h);
+            // The nearest of the choices is the one that is on.
+            let choices = [100u8, 90, 80, 65, 50, 35];
+            let on = choices.iter().copied().min_by_key(|c| c.abs_diff(now));
+            choices.iter().map(|p| i(if Some(*p) == on { g::CHECK } else { NONE }, &smooth_core::i18n::percent(*p), Act::Opacity(*h, *p))).collect()
+        }
         Menu::Process(path) => {
             let mut v = vec![
                 i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())),
@@ -108,10 +221,24 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                i(g::KEYBOARD, tr("Shortcuts"), Act::Open(What::Settings(Page::Keys))),
+                i(g::SCREEN, tr("Desktop widgets"), Act::Open(What::Settings(Page::Desktop))),
+                i(g::PIN, tr("Profiles"), Act::Open(What::Menu(Menu::Profiles))),
+                None,
+                i(g::SCREEN, tr("Show desktop"), Act::ShowDesktop),
+                i(g::WINDOW, tr("Remember window layout"), Act::SaveLayout),
+                i(g::REFRESH, tr("Restore window layout"), Act::RestoreLayout),
+                i(g::CAMERA, tr("Screenshot"), Act::Url("ms-screenclip:".into())),
+                i(g::VIDEO, tr("Capture"), Act::Open(What::Capture)),
+                i(g::PICKER, tr("Colour picker"), Act::ColorPicker),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
+                i(g::CODE, "Terminal", Act::Url("wt.exe".into())),
+                i(g::WINDOW, tr("Run…"), Act::RunDialog),
+                i(g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
                 None,
+                i(g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))),
                 i(g::CLOSE, tr("Quit"), Act::Quit),
             ]);
             v

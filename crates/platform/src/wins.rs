@@ -2,7 +2,7 @@
 use crate::image::{self, Pixels};
 use crate::util::{file_stem, hwnd, id, process_path, reg_keys, reg_text, text};
 use crate::Post;
-use smooth_core::layout::land;
+use smooth_core::layout::{land, Snap};
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -47,7 +47,7 @@ pub struct Lister {
     owners: RefCell<HashMap<isize, Owner>>,
 }
 
-fn class(h: HWND) -> String {
+pub(crate) fn class(h: HWND) -> String {
     let mut b = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
@@ -325,6 +325,56 @@ pub fn minimize(h: isize) {
         }
     }
 }
+/// Where a window is when it is neither small nor large, in pixels of the work area, and whether it is large now.
+pub fn placement(h: isize) -> Option<((i32, i32, i32, i32), bool)> {
+    unsafe {
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        GetWindowPlacement(hwnd(h), &mut p).ok()?;
+        let r = p.rcNormalPosition;
+        Some(((r.left, r.top, r.right, r.bottom), p.showCmd == SW_SHOWMAXIMIZED.0 as u32))
+    }
+}
+/// Put a window back where `placement` found it. A window that is small now stays small, but opens there.
+pub fn set_placement(h: isize, at: (i32, i32, i32, i32), large: bool) -> bool {
+    unsafe {
+        let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        if GetWindowPlacement(hwnd(h), &mut p).is_err() {
+            return false;
+        }
+        p.rcNormalPosition = RECT { left: at.0, top: at.1, right: at.2, bottom: at.3 };
+        if p.showCmd != SW_SHOWMINIMIZED.0 as u32 {
+            p.showCmd = if large { SW_SHOWMAXIMIZED.0 } else { SW_SHOWNOACTIVATE.0 } as u32;
+        } else if large {
+            p.flags |= WPF_RESTORETOMAXIMIZED;
+        }
+        SetWindowPlacement(hwnd(h), &p).is_ok()
+    }
+}
+/// The list of icons on the desktop, if Explorer shows a desktop.
+fn desktop_list() -> Option<(HWND, HWND)> {
+    unsafe {
+        let mut host = GetShellWindow();
+        let mut view = FindWindowExW(Some(host), None, w!("SHELLDLL_DefView"), None).unwrap_or_default();
+        // With a slide show of wallpapers the icons live in a window of their own.
+        let mut after = None;
+        while view.is_invalid() {
+            host = FindWindowExW(None, after, w!("WorkerW"), None).ok()?;
+            view = FindWindowExW(Some(host), None, w!("SHELLDLL_DefView"), None).unwrap_or_default();
+            after = Some(host);
+        }
+        let list = FindWindowExW(Some(view), None, w!("SysListView32"), None).ok()?;
+        Some((view, list))
+    }
+}
+/// Are the icons on the desktop to be seen? `None` without a desktop.
+pub fn desktop_icons() -> Option<bool> {
+    desktop_list().map(|(_, list)| unsafe { IsWindowVisible(list) }.as_bool())
+}
+/// What "Show desktop icons" in the menu of the desktop does: Explorer hides or shows them, and remembers it.
+pub fn toggle_desktop_icons() -> bool {
+    const TOGGLE_ICONS: usize = 0x7402;
+    desktop_list().is_some_and(|(view, _)| unsafe { PostMessageW(Some(view), WM_COMMAND, WPARAM(TOGGLE_ICONS), LPARAM(0)) }.is_ok())
+}
 /// Win+Up and Win+Down, for a window that has the buttons for it.
 pub fn resize(h: isize, up: bool) {
     unsafe {
@@ -338,6 +388,127 @@ pub fn resize(h: isize, up: bool) {
         if style & needs.0 != 0 {
             let _ = ShowWindowAsync(w, to);
         }
+    }
+}
+/// Let go of at the edge of a screen: half of that screen, or with `None` all of it.
+pub fn dropped(h: isize, x: i32, y: i32, s: Option<Snap>) -> bool {
+    unsafe {
+        let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let large = s.is_none();
+        !(large && GetWindowLongW(hwnd(h), GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 == 0) && snap_on(h, s.unwrap_or(Snap::Centre), Some(m), large)
+    }
+}
+/// Put a window in a part of its screen. A window that cannot be resized stays as it is.
+pub fn snap(h: isize, s: Snap) -> bool {
+    snap_on(h, s, None, false)
+}
+fn snap_on(h: isize, s: Snap, on: Option<HMONITOR>, maximized: bool) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        if GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0 {
+            return false;
+        }
+        let m = on.unwrap_or_else(|| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST));
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(m, &mut i).as_bool() {
+            return false;
+        }
+        let seen = smooth_core::layout::snap(from(i.rcWork), s);
+        // The edges a window is resized by cannot be seen, and belong to it all the same. They are measured where
+        // that is possible; a maximised or minimised window has none at the moment, so there they are what Windows gives one.
+        let (mut r, mut q) = (RECT::default(), RECT::default());
+        let measured = !IsIconic(w).as_bool()
+            && !IsZoomed(w).as_bool()
+            && GetWindowRect(w, &mut r).is_ok()
+            && DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).is_ok();
+        let [l, t, right, b] = if measured {
+            [q.left - r.left, q.top - r.top, r.right - q.right, r.bottom - q.bottom].map(|e| e.max(0) as f32)
+        } else {
+            let (mut dpi, mut y) = (96, 96);
+            let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dpi, &mut y);
+            let e = (GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - 1).max(0) as f32;
+            [e, 0.0, e, e]
+        };
+        let place = rect(seen.x - l, seen.y - t, seen.w + l + right, seen.h + t + b);
+        move_to(h, &Landing { monitor: id_of(m), seen, place, maximized })
+    }
+}
+/// How many screens there are.
+pub fn screens() -> usize {
+    unsafe { GetSystemMetrics(SM_CMONITORS).max(1) as usize }
+}
+/// Send a window to the next screen, to the same place on it. A maximised one is maximised there.
+pub fn next_screen(h: isize) -> bool {
+    let all = crate::util::monitors();
+    if all.len() < 2 {
+        return false;
+    }
+    unsafe {
+        let w = hwnd(h);
+        let now = id_of(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST));
+        let i = all.iter().position(|m| m.id == now).unwrap_or(0);
+        let (old, to) = (&all[i], &all[(i + 1) % all.len()]);
+        let mut r = RECT::default();
+        let (fx, fy) = if !IsIconic(w).as_bool() && GetWindowRect(w, &mut r).is_ok() && old.w > 0 && old.h > 0 {
+            ((((r.left + r.right) / 2 - old.x) as f32 / old.w as f32).clamp(0.0, 1.0), (((r.top + r.bottom) / 2 - old.y) as f32 / old.h as f32).clamp(0.0, 1.0))
+        } else {
+            (0.5, 0.5)
+        };
+        let (x, y) = (to.x + (fx * to.w as f32) as i32, to.y + (fy * to.h as f32) as i32);
+        landing(h, x.clamp(to.x, to.x + to.w - 1), y.clamp(to.y, to.y + to.h - 1)).is_some_and(|l| move_to(h, &l))
+    }
+}
+/// How much of a window can be seen, in percent.
+pub fn opacity(h: isize) -> u8 {
+    unsafe {
+        let w = hwnd(h);
+        if GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 == 0 {
+            return 100;
+        }
+        let (mut a, mut f) = (255u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+        if GetLayeredWindowAttributes(w, None, Some(&mut a), Some(&mut f)).is_ok() && f.contains(LWA_ALPHA) {
+            ((a as u32 * 100 + 127) / 255) as u8
+        } else {
+            100
+        }
+    }
+}
+/// Make a window see-through, or solid again. Changing its style asks the window itself, and one that hangs does not answer:
+/// call this from a thread that may wait.
+pub fn set_opacity(h: isize, percent: u8) -> bool {
+    unsafe {
+        let w = hwnd(h);
+        let ex = GetWindowLongW(w, GWL_EXSTYLE);
+        if ex as u32 & WS_EX_LAYERED.0 == 0 {
+            if percent >= 100 {
+                return true;
+            }
+            SetWindowLongW(w, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as i32);
+        }
+        // Never so little that it cannot be found again.
+        SetLayeredWindowAttributes(w, COLORREF(0), (percent.clamp(20, 100) as u32 * 255 / 100) as u8, LWA_ALPHA).is_ok()
+    }
+}
+pub fn zoomed(h: isize) -> bool {
+    unsafe { IsZoomed(hwnd(h)).as_bool() }
+}
+/// Maximise a window, or put a maximised one back. Only for a window that has the button for it.
+pub fn zoom(h: isize) {
+    unsafe {
+        let w = hwnd(h);
+        if GetWindowLongW(w, GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 != 0 {
+            let _ = ShowWindowAsync(w, if IsZoomed(w).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+        }
+    }
+}
+/// Does it stay above the other windows?
+pub fn topmost(h: isize) -> bool {
+    unsafe { GetWindowLongW(hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+/// Posted, never sent, so a program that hangs cannot take the bar with it.
+pub fn set_topmost(h: isize, on: bool) {
+    unsafe {
+        let _ = SetWindowPos(hwnd(h), Some(if on { HWND_TOPMOST } else { HWND_NOTOPMOST }), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
 }
 pub fn close(h: isize) {
@@ -658,6 +829,66 @@ pub fn describe(exe: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "opens a window for a moment"]
+    fn a_window_goes_where_it_is_sent_and_can_be_seen_through() {
+        unsafe {
+            let w = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Smooth test"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 200, 200, 520, 380, None, None, None, None).unwrap();
+            let h = w.0 as isize;
+            let settle = || {
+                for _ in 0..4 {
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+            };
+            settle();
+            let seen = || {
+                let mut q = RECT::default();
+                DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, size_of::<RECT>() as u32).unwrap();
+                from(q)
+            };
+            let work = || {
+                let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                assert!(GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut i).as_bool());
+                from(i.rcWork)
+            };
+            let near = |a: Rect, b: Rect| [(a.x, b.x), (a.y, b.y), (a.right(), b.right()), (a.bottom(), b.bottom())].iter().all(|(p, q)| (p - q).abs() <= 2.0);
+            for s in [Snap::Left, Snap::TopRight, Snap::ThirdMiddle, Snap::TwoThirdsRight, Snap::Centre] {
+                assert!(snap(h, s));
+                settle();
+                let want = smooth_core::layout::snap(work(), s);
+                assert!(near(seen(), want), "{s:?}: {:?} is not {want:?}", seen());
+            }
+            // A maximised window comes out of it, and its edges are not measured but taken from Windows.
+            let _ = ShowWindow(w, SW_MAXIMIZE);
+            settle();
+            assert!(IsZoomed(w).as_bool());
+            assert!(snap(h, Snap::Right));
+            settle();
+            let want = smooth_core::layout::snap(work(), Snap::Right);
+            assert!(!IsZoomed(w).as_bool());
+            assert!(near(seen(), want), "{:?} is not {want:?}", seen());
+
+            assert_eq!(opacity(h), 100);
+            assert!(set_opacity(h, 50));
+            assert_eq!(opacity(h), 50);
+            assert!(set_opacity(h, 100));
+            assert_eq!(opacity(h), 100);
+            // Never so faint that it is lost.
+            assert!(set_opacity(h, 1));
+            assert_eq!(opacity(h), 20);
+
+            assert!(!topmost(h));
+            set_topmost(h, true);
+            settle();
+            assert!(topmost(h));
+            let _ = DestroyWindow(w);
+        }
+    }
 
     #[test]
     fn a_window_shows_the_icon_it_was_given() {

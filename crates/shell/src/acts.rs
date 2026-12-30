@@ -26,6 +26,86 @@ pub struct At {
 }
 
 impl App {
+    /// Send a window to a part of its screen and bring it forward.
+    pub fn snap(&mut self, h: isize, s: smooth_core::layout::Snap) {
+        if h == 0 || !wins::exists(h) || wins::shell_overlay(h) {
+            return;
+        }
+        if wins::snap(h, s) {
+            wins::activate(h);
+        }
+        self.after(Tick::Windows, 200);
+    }
+    /// What a shortcut of the user's own leads to.
+    pub fn shortcut(&mut self, n: usize) {
+        use smooth_core::binds::{parse, target, Target};
+        use smooth_platform::keys::{Key, Take};
+        let Some(b) = self.st.cfg.general.shortcuts.get(n).and_then(|l| parse(l)) else { return };
+        let front = wins::foreground();
+        match target(&b.target) {
+            Target::Start => self.key(Key::Win),
+            Target::Search => self.key(Key::Search),
+            Target::Quick => self.key(Key::Quick),
+            Target::Clipboard => self.key(Key::Clips),
+            Target::Notifications => self.key(Key::Notifications),
+            Target::Home => self.key(Key::Home),
+            Target::Weather => self.key(Key::Weather),
+            Target::Todo => self.key(Key::Todo),
+            Target::ScreenTime => self.key(Key::ScreenTime),
+            Target::Picker => self.key(Key::Picker),
+            Target::OnTop => self.key(Key::OnTop),
+            Target::Focus => self.key(Key::FocusTimer),
+            Target::Desktop => self.show_desktop(),
+            Target::Settings => self.open(What::Settings(Page::General), Some(self.here()), None),
+            Target::Capture => self.key(Key::Capture(Take::Panel)),
+            Target::Record => self.key(Key::Capture(Take::Record)),
+            Target::Replay => self.key(Key::Capture(Take::Replay)),
+            Target::Picture => self.key(Key::Capture(Take::Picture)),
+            Target::NextScreen => self.act(Act::NextScreen(front), self.keyboard()),
+            Target::Snap(s) => self.snap(front, s),
+            Target::Open(what) => {
+                let (program, given) = smooth_core::binds::command(&what, |p| std::path::Path::new(p).exists());
+                if given.is_empty() {
+                    self.act(Act::Url(program), self.keyboard());
+                } else {
+                    self.expect();
+                    self.close(false);
+                    util::thread("open", move || {
+                        util::run(&program, &given, false);
+                    });
+                }
+            }
+        }
+    }
+    /// Keep a window above the others, or let it go, and say which.
+    pub fn on_top(&mut self, h: isize) {
+        if h == 0 || !wins::exists(h) {
+            return;
+        }
+        let on = !wins::topmost(h);
+        wins::set_topmost(h, on);
+        self.say(&format!("{}: {}", tr("Keep on top"), if on { tr("On") } else { tr("Off") }), &wins::title(h));
+    }
+    /// The pointer has stayed in a corner of a screen: do what that corner is for.
+    pub fn corner_reached(&mut self) {
+        use smooth_core::config::Corner;
+        let Some((n, k)) = self.corner else { return };
+        let Some(monitor) = self.screens.get(n).map(|s| s.m.id) else { return };
+        if self.game || self.covered.contains(&monitor) || !matches!(self.grab, crate::input::Grab::None) {
+            return;
+        }
+        let act = match self.st.cfg.general.corners[k] {
+            Corner::Nothing => return,
+            Corner::Desktop => Act::ShowDesktop,
+            Corner::Start => Act::Toggle(What::Start),
+            Corner::Home => Act::Toggle(What::Home),
+            Corner::Quick => Act::Toggle(What::Quick(Quick::Main)),
+            Corner::Windows => Act::Does(smooth_platform::keys::Does::TaskView),
+            Corner::Lock => Act::Session(Session::Lock),
+        };
+        let (x, y) = self.screens[n].desktop_point(self.last.0, self.last.1);
+        self.act(act, At { monitor, slot: Slot::Pop, from: smooth_core::rect(x, y, 0.0, 0.0), x, y });
+    }
     pub fn show_desktop(&mut self) {
         self.close(false);
         if !taskbar::toggle_desktop() {
@@ -137,6 +217,107 @@ impl App {
                 wins::activate(h);
             }
             Act::ShowDesktop => self.show_desktop(),
+            Act::Minimize(h) => {
+                wins::minimize(h);
+                self.after(Tick::Windows, 200);
+            }
+            Act::Zoom(h) => {
+                wins::zoom(h);
+                wins::activate(h);
+            }
+            Act::OnTop(h) => self.on_top(h),
+            Act::Jot(n) => {
+                if n < self.st.jots.len() {
+                    self.st.jots.remove(n);
+                    self.jots_changed();
+                }
+            }
+            Act::Gadget(g) => self.gadget(g),
+            Act::GadgetScreen(g) => self.gadget_to_next_screen(g),
+            Act::Script => {
+                self.cancel(Tick::Script);
+                self.after(Tick::Script, 0);
+            }
+            Act::SaveLayout => {
+                let places: Vec<_> = self.st.wins.iter().filter_map(|w| Some((self.st.owner.get(&w.hwnd)?.clone(), wins::placement(w.hwnd)?))).map(|(app, (at, large))| (app, at, large)).collect();
+                let n = places.len();
+                self.st.places = places;
+                let saved = smooth_core::store::save(&smooth_platform::util::data_dir().join("windows.json"), &self.st.places).is_ok();
+                self.close(true);
+                self.say(tr("Window layout"), &if saved { tr("{} windows remembered").replace("{}", &n.to_string()) } else { tr("That did not work").to_string() });
+            }
+            Act::RestoreLayout => {
+                let apps: Vec<String> = self.st.places.iter().map(|p| p.0.clone()).collect();
+                let open: Vec<(isize, String)> = self.st.wins.iter().filter_map(|w| Some((w.hwnd, self.st.owner.get(&w.hwnd)?.clone()))).collect();
+                let plan = smooth_core::layout::places_again(&apps, &open);
+                let done = plan.iter().filter(|(h, k)| wins::set_placement(*h, self.st.places[*k].1, self.st.places[*k].2)).count();
+                self.close(true);
+                self.say(tr("Window layout"), &if self.st.places.is_empty() { tr("Nothing is remembered yet").to_string() } else { tr("{} windows put back").replace("{}", &done.to_string()) });
+                self.after(Tick::Windows, 200);
+            }
+            Act::MinimizeOthers(h) => {
+                let monitor = self.st.wins.iter().find(|w| w.hwnd == h).map(|w| w.monitor);
+                for w in self.st.wins.iter().filter(|w| w.hwnd != h && !w.minimized && Some(w.monitor) == monitor) {
+                    wins::minimize(w.hwnd);
+                }
+                self.after(Tick::Windows, 200);
+            }
+            Act::Does(does) => {
+                self.close(false);
+                if !smooth_platform::keys::windows_does(does) {
+                    self.say(tr("Windows did not allow it"), "");
+                }
+            }
+            Act::Record => self.record(),
+            Act::SaveReplay => self.save_replay(),
+            Act::Picture => {
+                // The panel is not part of the picture.
+                let open = self.shown.panel.is_some();
+                self.close(true);
+                self.later(Tick::Picture, if open { 450 } else { 0 });
+            }
+            Act::KeepReplay => self.set(|c| c.capture.keep ^= true),
+            Act::CaptureMic => self.set(|c| c.capture.mic ^= true),
+            Act::CaptureFolder => {
+                let dir = self.capture_folder();
+                let _ = std::fs::create_dir_all(&dir);
+                self.act(Act::Url(dir.to_string_lossy().into_owned()), at);
+            }
+            Act::Awake => {
+                self.st.awake ^= true;
+                power::awake(self.st.awake);
+                self.dirty |= topic::VIEW;
+            }
+            Act::DesktopIcons => {
+                if wins::toggle_desktop_icons() {
+                    // Explorer does it when it gets to it; what the button shows is what it will be.
+                    self.st.desk_icons = self.st.desk_icons.map(|on| !on);
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::Profile(n) => {
+                if let Some(p) = self.st.cfg.bar.profiles.get(n).cloned() {
+                    self.close(false);
+                    self.set(move |c| c.bar.order.clone_from(&p.order));
+                    self.say(tr("Bar"), &p.name);
+                }
+            }
+            Act::Snap(h, s) => self.snap(h, s),
+            Act::NextScreen(h) => {
+                if h != 0 && wins::exists(h) && !wins::next_screen(h) {
+                    self.say(tr("Windows did not allow it"), &wins::title(h));
+                }
+                self.after(Tick::Windows, 200);
+            }
+            Act::Opacity(h, p) => util::thread("opacity", move || {
+                wins::set_opacity(h, p);
+            }),
+            Act::RunDialog => {
+                self.close(false);
+                util::thread("run", || {
+                    taskbar::run_dialog();
+                });
+            }
             Act::CloseWindow(h) => {
                 wins::close(h);
                 self.st.wins.retain(|x| x.hwnd != h);
@@ -392,6 +573,35 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::Tweak(t, to) => {
+                let (on, seen) = (to.unwrap_or_else(|| !t.get()), matches!(self.panel(), Some(What::Settings(Page::Windows))));
+                // At once here. Others may take a while to answer.
+                self.st.windows.on.retain(|x| *x != t);
+                self.st.windows.on.extend(on.then_some(t));
+                self.dirty |= topic::VIEW;
+                let link = self.link.clone();
+                let name = crate::views::settings::tweak_name(t).to_string();
+                util::thread("tweak", move || link.send(crate::jobs::Msg::Tweaked(t.set(on).map(|_| (!seen).then_some((name, on))).map_err(|e| e.message()))));
+            }
+            Act::Level(l, n) => {
+                let (from, to) = l.range();
+                self.st.windows.levels.iter_mut().filter(|x| x.0 == l).for_each(|x| x.1 = n.clamp(from, to));
+                self.dirty |= topic::VIEW;
+                let link = self.link.clone();
+                util::thread("tweak", move || link.send(crate::jobs::Msg::Tweaked(l.set(n).map(|_| None).map_err(|e| e.message()))));
+            }
+            Act::Startup(n, on) => {
+                if let Some(i) = self.st.startup.as_mut().and_then(|v| v.get_mut(n)) {
+                    i.on = on;
+                    let i = i.clone();
+                    self.dirty |= topic::VIEW;
+                    crate::jobs::startup_set(&self.link, i, on);
+                }
+            }
+            Act::Install => {
+                let link = self.link.clone();
+                smooth_platform::util::thread("install", move || link.send(crate::jobs::Msg::Installed(crate::install::move_in())));
+            }
             Act::Claude(to) => {
                 let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
                 match &done {
@@ -526,6 +736,11 @@ impl App {
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
+    fn jots_changed(&mut self) {
+        self.unsaved.jots = true;
+        self.after(Tick::Save, 500);
+        self.dirty |= topic::LISTS | topic::VIEW;
+    }
     fn events_changed(&mut self) {
         self.unsaved.own = true;
         self.after(Tick::Save, 500);
@@ -584,6 +799,39 @@ impl App {
                     self.set(|c| c.weather.town = Some(t));
                 }
             }
+            Field::Shortcut => match smooth_core::binds::parse(&text) {
+                Some(b) if self.st.cfg.general.shortcuts.iter().filter_map(|l| smooth_core::binds::parse(l)).any(|x| (x.mods, x.vk) == (b.mods, b.vk)) => {
+                    self.say(tr("These keys are taken already"), &b.keys);
+                }
+                Some(b) => {
+                    clear(self);
+                    let line = smooth_core::binds::line(&b);
+                    self.set(move |c| c.general.shortcuts.push(line.clone()));
+                }
+                None if text.is_empty() => {}
+                None => self.say(tr("Write it like this"), "Win+Alt+T = wt.exe"),
+            },
+            Field::Jot => {
+                if !text.is_empty() {
+                    clear(self);
+                    self.st.jots.insert(0, text);
+                    self.jots_changed();
+                }
+            }
+            Field::Profile => {
+                if !text.is_empty() {
+                    clear(self);
+                    self.set_field(None);
+                    self.set(move |c| {
+                        let when = c.bar.profiles.iter().find(|p| p.name == text).map_or_else(Default::default, |p| p.when);
+                        let now = smooth_core::config::Profile { name: text.clone(), order: c.bar.order.clone(), when };
+                        match c.bar.profiles.iter_mut().find(|p| p.name == text) {
+                            Some(p) => *p = now,
+                            None => c.bar.profiles.push(now),
+                        }
+                    });
+                }
+            }
             Field::Calendar => {
                 let url = text.replacen("webcal://", "https://", 1);
                 if url.starts_with("http://") {
@@ -615,7 +863,15 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Snippet => {
+                if smooth_core::config::snippet(&text).is_some() {
+                    clear(self);
+                    self.set(move |c| c.search.snippets.push(text.clone()));
+                } else if !text.is_empty() {
+                    self.say(tr("A name of one word, an equals sign, and the text"), &text);
+                }
+            }
+            Field::Name | Field::Font | Field::Github | Field::Accent | Field::Script | Field::CaptureFolder => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -625,6 +881,31 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::Script => self.set(|c| c.bar.script = t),
+            Field::CaptureFolder => {
+                if t.is_empty() || std::path::Path::new(&t).is_absolute() {
+                    self.set(|c| c.capture.folder = t);
+                } else {
+                    self.say(tr("This is not a folder"), &t);
+                }
+            }
+            Field::Accent => {
+                let was_own = smooth_core::color::Color::parse(&self.st.cfg.look.accent).is_some();
+                let digits = t.trim_start_matches('#');
+                if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_hexdigit()) {
+                    let hex = format!("#{}", digits.to_ascii_lowercase());
+                    if hex != self.st.cfg.look.accent {
+                        self.set(move |c| c.look.accent = hex.clone());
+                    }
+                } else if t.is_empty() {
+                    // Emptied: back to the wallpaper, unless one of the ready colours was chosen meanwhile.
+                    if was_own {
+                        self.set(|c| c.look.accent.clear());
+                    }
+                } else {
+                    self.say(tr("A colour is written like #7aa2f7"), &t);
+                }
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

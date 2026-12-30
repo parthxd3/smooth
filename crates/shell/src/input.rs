@@ -8,7 +8,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Bar, BarWheel, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
@@ -58,10 +58,24 @@ impl App {
     }
 
     pub fn input(&mut self, e: Ev) {
+        // The widgets on the desktop have windows of their own.
+        let desk = |h: isize| self.desk.iter().position(|d| d.input == h);
+        match e {
+            Ev::Move(h, ..) | Ev::Press(h, ..) | Ev::Release(h, ..) | Ev::Leave(h) | Ev::Wheel(h, ..) => {
+                if let Some(k) = desk(h) {
+                    return self.desk_input(k, e);
+                }
+            }
+            Ev::Lost if self.desk_grab.is_some() && !win::captured() => return self.desk_let_go(),
+            _ => {}
+        }
         match e {
             Ev::Move(h, x, y) => self.moved(h, x, y),
             Ev::Leave(h) => {
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
+                if self.corner.take().is_some() {
+                    self.cancel(Tick::Corner);
+                }
                 if matches!(self.grab, Grab::None) && !self.run.hands_off {
                     if let Some(n) = self.index(h) {
                         self.point(n, None);
@@ -110,6 +124,15 @@ impl App {
         }
         self.at_the_edge(n);
         let (x, y) = self.screens[n].desktop_point(sx, sy);
+        // A corner that does something waits a moment, so that passing through it does nothing.
+        let corner = self.screens[n].corner_at(x, y).filter(|k| self.st.cfg.general.corners[*k] != smooth_core::config::Corner::Nothing).map(|k| (n, k));
+        if corner != self.corner {
+            self.corner = corner;
+            self.cancel(Tick::Corner);
+            if corner.is_some() {
+                self.after(Tick::Corner, 250);
+            }
+        }
         match &self.grab {
             Grab::None => {
                 self.point(n, Some((x, y)));
@@ -465,6 +488,8 @@ impl App {
                         Act::App(id) if slot == Slot::Bar(Island::Apps) && self.st.cfg.bar.middle_click_closes => self.act(Act::CloseApp(id), at),
                         Act::App(id) => self.act(Act::NewWindow(id), at),
                         Act::Window(w) => self.act(Act::CloseWindow(w), at),
+                        // The wheel makes it louder, and a press on it quiet.
+                        _ if matches!(slot, Slot::Bar(Island::Pill | Island::Status)) && self.st.cfg.mouse.bar_wheel == BarWheel::Volume => self.key(smooth_platform::keys::Key::Mute),
                         _ => {}
                     },
                 }
@@ -558,6 +583,10 @@ impl App {
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
         }
+        // A monitor may not have followed all the way. The slider goes where the screen is.
+        if let Slide::Brightness(_) = s {
+            let _ = self.to.light.send(smooth_platform::power::Cmd::Tell);
+        }
     }
 
     fn drag_app(&mut self, n: usize, x: f32) {
@@ -607,14 +636,20 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
-        let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
-        if bar {
+        let does = self.st.cfg.mouse.bar_wheel;
+        if matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(_))) && does != BarWheel::Nothing {
             // Fine wheels send many small steps.
             self.turned += delta;
-            let steps = self.turned / 60;
+            let step = if does == BarWheel::Desktops { 120 } else { 60 };
+            let steps = self.turned / step;
             if steps != 0 {
-                self.turned -= steps * 60;
-                self.volume(steps);
+                self.turned -= steps * step;
+                if does == BarWheel::Desktops {
+                    use smooth_platform::keys::{windows_does, Does};
+                    windows_does(if steps > 0 { Does::PreviousDesktop } else { Does::NextDesktop });
+                } else {
+                    self.volume(steps);
+                }
             }
             return;
         }
@@ -1068,6 +1103,39 @@ impl App {
                     self.act(if new { Act::NewWindow(id) } else { Act::App(id) }, at);
                 }
             }
+            Key::Home => toggle(self, What::Home, false),
+            Key::Weather if self.st.weather.is_none() => self.open(What::Settings(Page::Feeds), Some(self.here()), None),
+            Key::Weather => toggle(self, What::Weather, false),
+            Key::ScreenTime => toggle(self, What::Widget(smooth_core::config::Island::ScreenTime), false),
+            Key::Todo => {
+                if self.panel() == Some(&What::Home) && self.st.tab != Tab::Todo {
+                    self.set_field(None);
+                    self.st.tab = Tab::Todo;
+                    self.open(What::Home, Some(self.here()), None);
+                } else {
+                    self.st.tab = Tab::Todo;
+                    toggle(self, What::Home, false);
+                }
+            }
+            Key::Picker => self.act(Act::ColorPicker, self.keyboard()),
+            Key::FocusTimer => self.act(Act::Focus, self.keyboard()),
+            Key::OnTop => self.on_top(wins::foreground()),
+            Key::Snap(n) => {
+                if let Some(s) = smooth_core::layout::Snap::KEYS.get(n as usize) {
+                    self.snap(wins::foreground(), *s);
+                }
+            }
+            Key::Capture(t) => self.capture_key(t),
+            Key::Raise(h) => wins::activate(h),
+            Key::Dropped(h, x, y) => {
+                let screen = self.screens.iter().find(|s| s.m.id == smooth_platform::util::monitor_at(x, y)).map(|s| smooth_core::rect(s.m.x as f32, s.m.y as f32, s.m.w as f32, s.m.h as f32));
+                let to = screen.and_then(|r| smooth_core::layout::at_the_edge(r, (x as f32, y as f32)));
+                if let Some(s) = to.filter(|_| smooth_platform::tweaks::Tweak::Snap.get()) {
+                    wins::dropped(h, x, y, s);
+                }
+                self.after(Tick::Windows, 200);
+            }
+            Key::Custom(n) => self.shortcut(n),
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => {

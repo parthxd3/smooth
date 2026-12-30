@@ -3,6 +3,42 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.0
+
+### New
+
+- Record the screen with Alt+Z. The panel records, saves the last seconds after something happened, and takes pictures, also in games.
+  The graphics card does the work, so it costs little. Keeping the last seconds is off until you switch it on.
+- Widgets for the desktop: clock, weather, agenda, notes, system, battery, screen time, music, to-do list, calendar and timer. Choose them
+  under Settings → Desktop widgets, and drag them where you like.
+- Hold Win and drag a window from anywhere on it. The right button resizes it, and the edges of the screen take it as usual.
+- Win and the wheel change the volume, and so does the wheel over the whole bar. It can switch desktops instead, or do nothing.
+- Settings → Startup apps shows what starts when you sign in, what it uses right now, and has a switch for each.
+- Settings → Windows options has more than thirty options of Windows in one place: dark mode, Explorer, windows, mouse, keyboard and tips.
+- Right-click menus do more. A window can be snapped, kept on top, made see-through or sent to the next screen, and the menu of the bar has
+  profiles, tools and power.
+- Shortcuts of your own: write the keys and what they open under Settings → Shortcuts. New ones are there already, such as Win+Alt and a
+  digit for a place on the screen.
+- New islands for the bar: agenda, battery, quick notes, and the output of a command of your own.
+- Profiles keep a bar under a name, and can change by themselves on battery or in the quiet hours.
+- Corners of the screen can show the desktop, open Start and more. They do nothing until you choose something.
+- Start converts units, as in "10 km in mi", finds emoji after a colon, and copies texts you use often.
+- Do not disturb can follow the clock.
+- Windows can be put back where they were with "Remember window layout" in the menu of the bar.
+- The look has three kinds of corners and shadows.
+- Install Smooth as a program from Settings → General. The installed copy brings itself up to date.
+
+### Better
+
+- Brightness works on more laptops and screens, and the slider goes back when a screen did not follow.
+- More tiles in the quick settings.
+
+### Fixed
+
+- "Start with Windows" works again when the program was moved, or was switched off in Task Manager.
+
+The file is not signed, so Windows may warn about it the first time.
+
 ## 0.6.0
 
 ### New

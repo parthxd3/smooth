@@ -105,12 +105,33 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let s = calc::show(x);
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
+    let comma = smooth_platform::util::decimal_comma();
+    if let Some((x, unit)) = smooth_core::convert::convert(q, comma) {
+        let number = smooth_core::convert::show(x);
+        let number = if comma { number.replace('.', ",") } else { number };
+        v.push(hit(&format!("{number} {unit}"), q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(number), 1000));
+    }
+    for (n, (sign, names)) in smooth_core::emoji::find(q, 6).into_iter().enumerate() {
+        v.push(hit(sign, names, IconRef::Glyph(g::TEXT), tr("Emoji"), Act::Copy(sign.to_string()), 995 - n as i32));
+    }
+    for line in &st.cfg.search.snippets {
+        let Some((name, text)) = smooth_core::config::snippet(line) else { continue };
+        if let Some(s) = search::score(q, name) {
+            v.push(hit(name, text, IconRef::Glyph(g::PASTE), tr("Text at hand"), Act::Copy(text.to_string()), s + 60));
+        }
+    }
     let words: Vec<&str> = q.split_whitespace().collect();
     if let Some(s) = quickadd::timer(q) {
         v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::i18n::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
     }
     if let Some((name, url)) = search::shortcut(q) {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
+    }
+    for t in smooth_platform::tweaks::Tweak::ALL {
+        let name = crate::views::settings::tweak_name(t);
+        if let Some(s) = search::score(q, name) {
+            v.push(hit(name, tr("Windows options"), IconRef::Glyph(g::TUNE), tr("On or off"), Act::Tweak(t, None), s - 10));
+        }
     }
     for a in &st.apps {
         if let Some(s) = search::score(q, &a.name) {
@@ -119,7 +140,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 13] = [
+    let commands: [(&'static str, char, Act); 27] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -133,6 +154,20 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
+        ("Startup apps", g::POWER, Act::Open(What::Settings(Page::Startup))),
+        ("Windows options", g::TUNE, Act::Open(What::Settings(Page::Windows))),
+        ("Desktop widgets", g::SCREEN, Act::Open(What::Settings(Page::Desktop))),
+        ("Remember window layout", g::WINDOW, Act::SaveLayout),
+        ("Restore window layout", g::REFRESH, Act::RestoreLayout),
+        ("Record the screen", g::RECORD, Act::Record),
+        ("Capture", g::VIDEO, Act::Open(What::Capture)),
+        ("Copy text from the screen", g::TEXT, Act::Does(smooth_platform::keys::Does::ReadText)),
+        ("Next desktop", g::RIGHT, Act::Does(smooth_platform::keys::Does::NextDesktop)),
+        ("Previous desktop", g::LEFT, Act::Does(smooth_platform::keys::Does::PreviousDesktop)),
+        ("New desktop", g::ADD, Act::Does(smooth_platform::keys::Does::NewDesktop)),
+        ("All windows", g::APPS, Act::Does(smooth_platform::keys::Does::TaskView)),
+        ("Keep awake", g::SUN, Act::Awake),
+        ("Desktop icons", g::PICTURE, Act::DesktopIcons),
     ];
     for (name, glyph, act) in commands {
         if name == "Weather" && st.weather.is_none() {

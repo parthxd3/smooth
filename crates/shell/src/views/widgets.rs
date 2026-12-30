@@ -39,9 +39,10 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             // Six rows while the list is on its way, so the panel does not jump twice.
             Island::Memory | Island::Cpu => {
                 let n = if st.top.is_empty() { TOP } else { hungry(st, *i == Island::Memory).count().max(1) };
-                (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + n as f32 * 38.0)
+                let cores = if *i == Island::Cpu { core_rows(cores(st)) as f32 * CORE + 22.0 } else { 0.0 };
+                (340.0, PAD * 2.0 + 30.0 + 92.0 + cores + 34.0 + n as f32 * 38.0)
             }
-            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + if st.ip.is_empty() { 0.0 } else { 44.0 }),
+            Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0 + 44.0 + if st.ip.is_empty() { 0.0 } else { 44.0 }),
             Island::Disk => (340.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * DISK + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
             Island::Github => (400.0, 286.0),
@@ -50,6 +51,12 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 (350.0, PAD * 2.0 + 40.0 + 60.0 + 118.0 + 8.0 + n as f32 * 38.0)
             }
             Island::Wallpaper => (440.0, 460.0f32.min(max)),
+            Island::Agenda => {
+                let list = st.upcoming();
+                let days = [false, true].iter().filter(|l| list.iter().any(|e| e.0 == **l)).count();
+                (340.0, PAD * 2.0 + 30.0 + if list.is_empty() { 130.0 } else { days as f32 * 28.0 + list.len() as f32 * 46.0 })
+            }
+            Island::Battery => (380.0, PAD * 2.0 + 30.0 + if st.battery.is_some() { 76.0 + 108.0 } else { 76.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 36.0),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
@@ -58,6 +65,32 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         },
         _ => (300.0, 200.0),
     }
+}
+
+/// How wide the text of a quick note is: the panel without its edges, the edges of the card and the cross.
+const JOT_W: f32 = 340.0 - 2.0 * PAD - 52.0;
+/// The height a quick note takes with the gap under it.
+fn jot_height(sh: &smooth_compose::painter::Shared, s: &str) -> f32 {
+    sh.measure(s, 12.5, 400, Some(JOT_W)).1.ceil() + 24.0
+}
+/// The panel of the quick notes. It is as tall as what is written, so it measures the notes.
+pub fn jots_size(st: &State, sh: &smooth_compose::painter::Shared, ctx: Ctx) -> (f32, f32) {
+    let notes = if st.jots.is_empty() { 130.0 } else { st.jots.iter().map(|s| jot_height(sh, s)).sum() };
+    (340.0, (PAD * 2.0 + 30.0 + 46.0 + notes).min(ctx.h - 90.0).min(560.0))
+}
+
+/// The height of a row of processors.
+const CORE: f32 = 40.0;
+/// How many logical processors there are bars for. Known before the first measurement, so the panel opens in its size.
+fn cores(st: &State) -> usize {
+    if st.stats.cores.is_empty() {
+        std::thread::available_parallelism().map_or(1, |n| n.get()).min(64)
+    } else {
+        st.stats.cores.len()
+    }
+}
+fn core_rows(n: usize) -> usize {
+    n.div_ceil(32).max(1)
 }
 
 /// The heading of a panel. With a page, a gear leads to the settings of what the panel shows.
@@ -113,6 +146,27 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 h.insert(0, 0.0);
             }
             ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
+            // Each logical processor: one busy core does not show in the average of twenty.
+            let n = cores(st);
+            let rows = core_rows(n);
+            let mut card = a.cut_top(rows as f32 * CORE + 10.0);
+            a.cut_top(12.0);
+            ui.card(card);
+            card = card.inset(12.0, 5.0);
+            let per = n.div_ceil(rows);
+            for row in 0..rows {
+                let line = card.cut_top(CORE).inset(0.0, 5.0);
+                let step = line.w / per as f32;
+                let w = (step - 3.0).clamp(2.0, 14.0);
+                for k in 0..per.min(n - row * per) {
+                    let load = st.stats.cores.get(row * per + k).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    let bar = rect(line.x + step * k as f32 + (step - w) / 2.0, line.y, w, line.h);
+                    ui.p.fill(bar, w / 2.0, c.track);
+                    // Never less than a dot, so an idle core is still a core.
+                    let h = (bar.h * load).max(w);
+                    ui.p.fill(rect(bar.x, bar.bottom() - h, w, h), w / 2.0, if load < 0.02 { c.faint } else { load_color(&c, load) });
+                }
+            }
             top(ui, a, false);
         }
         Island::Network => {
@@ -137,6 +191,14 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.text(l, rect(r.x + 28.0, r.y + 11.0, r.w - 34.0, 18.0), 12.0, 400, c.dim);
                 ui.text(&speed(v), rect(r.x + 14.0, r.y + 31.0, r.w - 20.0, 22.0), 15.0, 600, c.text);
             }
+            // What went through since Smooth started: Windows counts on while nobody looks.
+            a.cut_top(10.0);
+            let r = a.cut_top(34.0);
+            ui.card(r);
+            let total = format!("↓ {}   ↑ {}", bytes(st.stats.down_total), bytes(st.stats.up_total));
+            let w = ui.p.measure(&total, 12.5, 600) + 4.0;
+            ui.right(&total, rect(r.right() - 14.0 - w, r.y, w, r.h), 12.5, 600, c.text);
+            ui.text(tr("This session"), rect(r.x + 14.0, r.y, r.w - 34.0 - w, r.h), 12.0, 400, c.dim);
             if !st.ip.is_empty() {
                 let r = rect(a.x, a.bottom() - 34.0, a.w, 34.0);
                 ui.card(r);
@@ -171,6 +233,93 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             a.cut_top(6.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
+        }
+        Island::Agenda => {
+            title(ui, &mut a, tr("Agenda"), &smooth_core::i18n::long_date(st.today()), Some(Page::Feeds));
+            let list = st.upcoming();
+            if list.is_empty() {
+                ui.empty(a, g::CALENDAR, tr("Nothing planned"), "");
+            }
+            for later in [false, true] {
+                if !list.iter().any(|e| e.0 == later) {
+                    continue;
+                }
+                ui.text(if later { tr("Tomorrow") } else { tr("Today") }, a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+                for (_, at, whole, what, place) in list.iter().filter(|e| e.0 == later) {
+                    let r = a.cut_top(46.0).inset(0.0, 3.0);
+                    ui.card(r);
+                    let mut q = r.inset(14.0, 0.0);
+                    let when = if *whole { tr("All day").to_string() } else { st.clock(smooth_core::date::minutes(*at)) };
+                    let w = (ui.p.measure(&when, 12.5, 600) + 14.0).max(70.0);
+                    ui.text(&when, q.cut_left(w), 12.5, 600, c.accent);
+                    if place.is_empty() {
+                        ui.text(what, q, 13.0, 600, c.text);
+                    } else {
+                        ui.text(what, rect(q.x, q.cy() - 17.0, q.w, 18.0), 13.0, 600, c.text);
+                        ui.text(place, rect(q.x, q.cy() + 1.0, q.w, 16.0), 11.5, 400, c.dim);
+                    }
+                    // The day itself, with all of it, is in the home panel.
+                    ui.spot(r, what, 16.0, Act::Open(What::Home)).detail = when;
+                }
+            }
+        }
+        Island::Battery => {
+            title(ui, &mut a, tr("Battery"), "", None);
+            match &st.battery {
+                Some(b) => {
+                    let mut r = a.cut_top(64.0);
+                    a.cut_top(12.0);
+                    ui.card(r);
+                    r = r.inset(16.0, 0.0);
+                    let ring = r.cut_left(44.0);
+                    let col = if b.percent <= 15 && !b.plugged { c.bad } else { c.good };
+                    ui.p.ring(ring.cx(), ring.cy(), 18.0, 4.5, b.percent as f32 / 100.0, col, c.track);
+                    r.cut_left(12.0);
+                    ui.text(&smooth_core::i18n::percent(b.percent), rect(r.x, r.cy() - 21.0, r.w, 22.0), 17.0, 600, c.text);
+                    let sub = if b.charging {
+                        tr("Charging").to_string()
+                    } else if b.plugged {
+                        tr("Plugged in").to_string()
+                    } else {
+                        b.minutes.map_or(tr("On battery").to_string(), |m| tr("{} left").replace("{}", &span(m as i64 * 60)))
+                    };
+                    ui.text(&sub, rect(r.x, r.cy() + 2.0, r.w, 18.0), 12.5, 400, c.dim);
+                    // How the charge went, from when Smooth first saw it until now.
+                    let r = a.cut_top(96.0);
+                    a.cut_top(12.0);
+                    ui.card(r);
+                    let (levels, from) = st.charge_history();
+                    ui.p.chart(rect(r.x + 12.0, r.y + 12.0, r.w - 24.0, r.h - 38.0), &levels, 2.0, col, true);
+                    let foot = rect(r.x + 14.0, r.bottom() - 22.0, r.w - 28.0, 16.0);
+                    ui.text(&st.clock(smooth_core::date::minutes(from)), foot, 10.5, 400, c.faint);
+                    ui.right(&st.clock(smooth_core::date::minutes(st.now)), foot, 10.5, 400, c.faint);
+                }
+                None => {
+                    let r = a.cut_top(64.0);
+                    a.cut_top(12.0);
+                    ui.card(r);
+                    ui.center(tr("This computer has no battery"), r, 13.0, 400, c.dim);
+                }
+            }
+            if let Some(m) = st.mode {
+                use smooth_platform::power::Mode;
+                ui.text(tr("Mode"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+                let items: Vec<_> = [Mode::Efficiency, Mode::Balanced, Mode::Performance].into_iter().map(|x| (super::quick::mode_name(x).to_string(), x == m, Act::Mode(x))).collect();
+                ui.segments(a.cut_top(40.0), &items);
+                a.cut_top(12.0);
+            }
+            ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+        }
+        Island::Jots => {
+            title(ui, &mut a, tr("Quick notes"), &if st.jots.is_empty() { String::new() } else { st.jots.len().to_string() }, None);
+            ui.field(a.cut_top(36.0), Field::Jot, tr("Write a note"), Some(g::ADD), 13.0);
+            a.cut_top(10.0);
+            if st.jots.is_empty() {
+                ui.empty(a, g::EDIT, tr("Nothing here yet"), "");
+            } else {
+                let sh = ui.p.shared();
+                ui.out.body = Some((a, st.jots.iter().map(|s| jot_height(sh, s)).sum()));
+            }
         }
         Island::Ai => limits(ui, a),
         Island::Github => github(ui, a),
@@ -621,7 +770,9 @@ fn app_windows(ui: &mut Ui, id: &str) {
         if on {
             ui.p.fill(r, 15.0, c.accent.alpha(0.18));
         }
-        ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
+        let s = ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd));
+        s.role = Role::Radio(on);
+        s.alt = Act::Open(What::Menu(Menu::Window(w.hwnd)));
         preview(ui, w, r, true, player);
     }
 }
@@ -662,6 +813,19 @@ pub fn body(ui: &mut Ui, w: &What) {
         for p in &all {
             let r = a.cut_top(plan_height(p, utc(st)));
             plan(ui, rect(r.x, r.y, r.w, r.h - 10.0), p);
+        }
+        return;
+    }
+    if *w == What::Widget(Island::Jots) {
+        let c = ui.c;
+        for (n, s) in st.jots.iter().enumerate() {
+            let r = a.cut_top(jot_height(ui.p.shared(), s));
+            let r = rect(r.x, r.y, r.w, r.h - 6.0);
+            ui.card(r);
+            // A click takes the note along; the cross throws it away.
+            ui.spot(r, s, 16.0, Act::Copy(s.clone())).tip = Some(tr("Copy").into());
+            ui.para(s, rect(r.x + 14.0, r.y + 8.0, JOT_W, r.h - 14.0), 12.5, c.text);
+            ui.icon_button(rect(r.right() - 34.0, r.cy() - 14.0, 28.0, 28.0), g::CLOSE, tr("Remove"), Act::Jot(n));
         }
         return;
     }

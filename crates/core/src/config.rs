@@ -103,6 +103,13 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    /// What the calendar has next.
+    Agenda,
+    Battery,
+    /// Quick notes.
+    Jots,
+    /// The first line of what a command of one's own says.
+    Script,
     Tray,
     ShowDesktop,
 }
@@ -120,6 +127,10 @@ impl Island {
         Island::Github,
         Island::ScreenTime,
         Island::Wallpaper,
+        Island::Agenda,
+        Island::Battery,
+        Island::Jots,
+        Island::Script,
         Island::Tray,
         Island::ShowDesktop,
     ];
@@ -127,6 +138,53 @@ impl Island {
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
     }
+}
+
+/// Something that sits on the desktop, behind the windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Gadget {
+    #[default]
+    Clock,
+    Weather,
+    Agenda,
+    Notes,
+    /// Processor, memory, disk and network in one.
+    System,
+    Battery,
+    ScreenTime,
+    /// What is playing, with its buttons.
+    Media,
+    Todo,
+    /// The month.
+    Calendar,
+    Timer,
+}
+impl Gadget {
+    pub const ALL: &'static [Gadget] =
+        &[Gadget::Clock, Gadget::Weather, Gadget::Agenda, Gadget::Notes, Gadget::System, Gadget::Battery, Gadget::ScreenTime, Gadget::Media, Gadget::Todo, Gadget::Calendar, Gadget::Timer];
+}
+/// One of them and where its top left corner is, in units of the interface from the corner of its screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Placed {
+    pub gadget: Gadget,
+    pub x: f32,
+    pub y: f32,
+    /// Which screen: 0 is the main one. One that is not there counts as the main one.
+    pub screen: usize,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Desk {
+    pub widgets: Vec<Placed>,
+}
+
+/// A line of the snippets as its name and its text.
+pub fn snippet(line: &str) -> Option<(&str, &str)> {
+    let (name, text) = line.split_once('=')?;
+    let (name, text) = (name.trim(), text.trim());
+    (!name.is_empty() && !text.is_empty() && !name.contains(char::is_whitespace)).then_some((name, text))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -142,6 +200,9 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub desk: Desk,
+    pub capture: Capture,
+    pub mouse: Mouse,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -157,6 +218,12 @@ pub struct General {
     pub media_keys: bool,
     /// Win+V opens our list of copied things.
     pub clips_key: bool,
+    /// Win+C, Win+W, Win+J, Win+Y and three with Shift.
+    pub more_keys: bool,
+    /// Shortcuts of one's own, each a line such as `Win+Alt+T = wt.exe`. See `binds`.
+    pub shortcuts: Vec<String>,
+    /// What the corners of the screen do: top left, top right, bottom left, bottom right.
+    pub corners: [Corner; 4],
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
@@ -178,6 +245,95 @@ pub struct Look {
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    pub corners: Corners,
+    pub shadows: Shadows,
+}
+
+/// A bar kept under a name: which islands, in which order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    pub order: Vec<Island>,
+    /// When the bar changes to it by itself.
+    pub when: When,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum When {
+    /// Only when asked.
+    #[default]
+    Never,
+    OnBattery,
+    PluggedIn,
+    /// During the quiet hours of the notifications, and outside them.
+    QuietHours,
+    Daytime,
+}
+impl When {
+    pub const ALL: [When; 5] = [When::Never, When::OnBattery, When::PluggedIn, When::QuietHours, When::Daytime];
+    /// Is it the moment? `on_battery` is unknown on a computer without one.
+    pub fn now(self, on_battery: Option<bool>, quiet: bool) -> bool {
+        match self {
+            When::Never => false,
+            When::OnBattery => on_battery == Some(true),
+            When::PluggedIn => on_battery == Some(false),
+            When::QuietHours => quiet,
+            When::Daytime => !quiet,
+        }
+    }
+}
+/// What the pointer does in a corner of the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corner {
+    #[default]
+    Nothing,
+    Desktop,
+    Start,
+    Home,
+    Quick,
+    Windows,
+    Lock,
+}
+impl Corner {
+    pub const ALL: [Corner; 7] = [Corner::Nothing, Corner::Desktop, Corner::Start, Corner::Home, Corner::Quick, Corner::Windows, Corner::Lock];
+}
+/// How round the glass is, and how much shadow it throws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Corners {
+    #[default]
+    Round,
+    Soft,
+    Square,
+}
+impl Corners {
+    /// How much of the usual radius is left.
+    pub fn factor(self) -> f32 {
+        match self {
+            Corners::Round => 1.0,
+            Corners::Soft => 0.55,
+            Corners::Square => 0.2,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shadows {
+    None,
+    #[default]
+    Soft,
+    Deep,
+}
+impl Shadows {
+    pub fn factor(self) -> f32 {
+        match self {
+            Shadows::None => 0.0,
+            Shadows::Soft => 1.0,
+            Shadows::Deep => 1.7,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -185,6 +341,11 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// Bars to change to, for work and for play.
+    pub profiles: Vec<Profile>,
+    /// A command whose first line of output the island of one's own shows, and how often it runs, in seconds.
+    pub script: String,
+    pub script_every: u32,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -254,6 +415,8 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// Texts to have at hand, each a line such as `sig = Kind regards, Ola`: typing the name in Start copies the text.
+    pub snippets: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -267,6 +430,17 @@ pub struct Alerts {
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
     pub muted: Vec<String>,
+    /// Do not disturb by the clock: from one minute of the day until another, also over midnight.
+    pub quiet_hours: bool,
+    pub quiet_from: u32,
+    pub quiet_to: u32,
+}
+impl Alerts {
+    /// Is that minute of the day within the quiet hours? The same time twice means the whole day.
+    pub fn quiet_at(&self, minute: u32) -> bool {
+        let (m, from, to) = (minute % 1440, self.quiet_from % 1440, self.quiet_to % 1440);
+        self.quiet_hours && if from < to { (from..to).contains(&m) } else { m >= from || m < to }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -274,6 +448,54 @@ pub struct Alerts {
 pub struct Games {
     pub step_aside: bool,
     pub exes: Vec<String>,
+}
+
+/// What turning the wheel over the bar does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BarWheel {
+    #[default]
+    Volume,
+    Desktops,
+    Nothing,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mouse {
+    /// Win and a button move or resize a window from anywhere on it.
+    pub drag: bool,
+    /// Win and the wheel change the volume, wherever the pointer is.
+    pub win_wheel: bool,
+    pub bar_wheel: BarWheel,
+}
+impl Default for Mouse {
+    fn default() -> Self {
+        Self { drag: true, win_wheel: true, bar_wheel: BarWheel::Volume }
+    }
+}
+
+/// Films and pictures of the screen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Capture {
+    /// Where they go; empty for a folder of ours among the videos.
+    pub folder: String,
+    pub fps: u32,
+    /// The short side of a film in dots; 0 for that of the screen.
+    pub height: u32,
+    /// 0 small, 1 good, 2 best.
+    pub quality: u8,
+    /// What the computer plays, and the microphone.
+    pub sound: bool,
+    pub mic: bool,
+    pub cursor: bool,
+    /// The last seconds are always kept, so that they can be saved after something happened.
+    pub keep: bool,
+    pub keep_seconds: u32,
+    /// Win+Alt+R and its neighbours, also in games.
+    pub keys: bool,
+    /// Alt+Z opens the panel.
+    pub alt_z: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -313,6 +535,9 @@ impl Default for General {
             alt_tab: true,
             media_keys: true,
             clips_key: true,
+            more_keys: true,
+            shortcuts: vec![],
+            corners: [Corner::Nothing; 4],
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
@@ -332,6 +557,8 @@ impl Default for Look {
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            corners: Corners::Round,
+            shadows: Shadows::Soft,
         }
     }
 }
@@ -341,6 +568,9 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            profiles: vec![],
+            script: String::new(),
+            script_every: 60,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -371,17 +601,22 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, snippets: vec![] }
     }
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![], quiet_hours: false, quiet_from: 22 * 60, quiet_to: 7 * 60 }
     }
 }
 impl Default for Games {
     fn default() -> Self {
         Self { step_aside: true, exes: vec![] }
+    }
+}
+impl Default for Capture {
+    fn default() -> Self {
+        Self { folder: String::new(), fps: 60, height: 0, quality: 1, sound: true, mic: false, cursor: true, keep: false, keep_seconds: 30, keys: true, alt_z: true }
     }
 }
 impl Default for Feeds {
@@ -435,6 +670,9 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            desk: section(&t, "desk"),
+            capture: section(&t, "capture"),
+            mouse: section(&t, "mouse"),
         };
         c.repair();
         c
@@ -460,8 +698,29 @@ impl Config {
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        // One of each on the desktop, at a place that is one.
+        let mut there = std::collections::HashSet::new();
+        self.desk.widgets.retain(|p| p.x.is_finite() && p.y.is_finite() && there.insert(p.gadget));
+        let mut names = std::collections::HashSet::new();
+        self.bar.profiles.retain(|p| !p.name.trim().is_empty() && names.insert(p.name.clone()));
+        // What is not a shortcut cannot be pressed either, and the same keys twice only work once.
+        let mut keys = std::collections::HashSet::new();
+        self.general.shortcuts.retain(|l| crate::binds::parse(l).is_some_and(|b| keys.insert((b.mods, b.vk))));
+        let mut short = std::collections::HashSet::new();
+        self.search.snippets.retain(|l| snippet(l).is_some_and(|s| short.insert(s.0.to_lowercase())));
+        self.bar.script_every = self.bar.script_every.clamp(5, 3600);
+        self.capture.fps = self.capture.fps.clamp(15, 144);
+        self.capture.quality = self.capture.quality.min(2);
+        self.capture.keep_seconds = self.capture.keep_seconds.clamp(10, 300);
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
+        self.alerts.quiet_from %= 1440;
+        self.alerts.quiet_to %= 1440;
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+    }
+    /// The profile the bar changes to by itself now: the first whose moment it is.
+    pub fn profile_now(&self, on_battery: Option<bool>, minute: u32) -> Option<&Profile> {
+        let quiet = self.alerts.quiet_at(minute);
+        self.bar.profiles.iter().find(|p| p.when.now(on_battery, quiet))
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -480,6 +739,82 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_bar_changes_by_itself_at_the_right_moment() {
+        let mut c = Config::default();
+        let p = |name: &str, when| Profile { name: name.into(), order: vec![Island::Pill], when };
+        c.bar.profiles = vec![p("Work", When::Never), p("Away", When::OnBattery), p("Desk", When::PluggedIn), p("Night", When::QuietHours)];
+        c.alerts.quiet_hours = true;
+        let name = |c: &Config, b, m| c.profile_now(b, m).map(|p| p.name.clone());
+        assert_eq!(name(&c, Some(true), 12 * 60).as_deref(), Some("Away"));
+        assert_eq!(name(&c, Some(false), 12 * 60).as_deref(), Some("Desk"));
+        // Without a battery only the hours count.
+        assert_eq!(name(&c, None, 12 * 60), None);
+        assert_eq!(name(&c, None, 23 * 60).as_deref(), Some("Night"));
+        // The first one whose moment it is, as they are listed.
+        assert_eq!(name(&c, Some(true), 23 * 60).as_deref(), Some("Away"));
+        c.bar.profiles.iter_mut().for_each(|p| p.when = When::Never);
+        assert_eq!(name(&c, Some(true), 23 * 60), None);
+        let text = toml::to_string(&p("Away", When::OnBattery)).unwrap();
+        assert!(text.contains("when = \"on-battery\""), "{text}");
+    }
+    #[test]
+    fn snippets_have_a_name_of_one_word() {
+        assert_eq!(snippet("sig = Kind regards, Ola"), Some(("sig", "Kind regards, Ola")));
+        assert_eq!(snippet("mail=a=b"), Some(("mail", "a=b")));
+        for no in ["", "sig", "= text", "sig =", "two words = text"] {
+            assert_eq!(snippet(no), None, "{no}");
+        }
+        let mut c = Config::default();
+        c.search.snippets = vec!["sig = one".into(), "nonsense".into(), "SIG = two".into(), "addr = Main St 1".into()];
+        c.bar.script_every = 0;
+        c.repair();
+        assert_eq!(c.search.snippets, ["sig = one", "addr = Main St 1"]);
+        assert_eq!(c.bar.script_every, 5);
+        assert_eq!(Config::default().general.corners, [Corner::Nothing; 4]);
+    }
+    #[test]
+    fn the_desktop_keeps_one_of_each_widget() {
+        let mut c = Config::default();
+        assert!(c.desk.widgets.is_empty());
+        let at = |gadget, x: f32| Placed { gadget, x, y: 40.0, screen: 0 };
+        c.desk.widgets = vec![at(Gadget::Clock, 10.0), at(Gadget::System, f32::NAN), at(Gadget::Clock, 300.0), at(Gadget::ScreenTime, 20.0)];
+        c.repair();
+        assert_eq!(c.desk.widgets, [at(Gadget::Clock, 10.0), at(Gadget::ScreenTime, 20.0)]);
+        let text = toml::to_string(&c).unwrap();
+        assert!(text.contains("gadget = \"screen-time\""), "{text}");
+        assert_eq!(Config::parse(&text).desk, c.desk);
+        // One that a later version adds does not take the others along.
+        let odd = "[[desk.widgets]]\ngadget = \"clock\"\nx = 5.0\ny = 6.0\n";
+        assert_eq!(Config::parse(odd).desk.widgets, [Placed { gadget: Gadget::Clock, x: 5.0, y: 6.0, screen: 0 }]);
+    }
+    #[test]
+    fn shortcuts_and_profiles_are_kept_and_tidied() {
+        let mut c = Config::default();
+        c.general.shortcuts = vec!["Win+Alt+T = wt.exe".into(), "nonsense".into(), "win+alt+t = notepad.exe".into(), "Win+K = home".into()];
+        c.bar.profiles = vec![
+            Profile { name: "Work".into(), order: vec![Island::Cpu, Island::Pill], ..Default::default() },
+            Profile { name: " ".into(), ..Default::default() },
+            Profile { name: "Work".into(), ..Default::default() },
+        ];
+        c.repair();
+        assert_eq!(c.general.shortcuts, ["Win+Alt+T = wt.exe", "Win+K = home"]);
+        assert_eq!(c.bar.profiles.len(), 1);
+        let back = Config::parse(&toml::to_string(&c).unwrap());
+        assert_eq!((back.general.shortcuts, back.bar.profiles), (c.general.shortcuts, c.bar.profiles));
+    }
+    #[test]
+    fn quiet_hours_go_over_midnight() {
+        let mut a = Alerts { quiet_hours: true, quiet_from: 22 * 60, quiet_to: 7 * 60, ..Default::default() };
+        assert_eq!([21 * 60 + 59, 22 * 60, 23 * 60 + 59, 0, 6 * 60 + 59, 7 * 60, 12 * 60].map(|m| a.quiet_at(m)), [false, true, true, true, true, false, false]);
+        (a.quiet_from, a.quiet_to) = (13 * 60, 14 * 60 + 30);
+        assert_eq!([12 * 60 + 59, 13 * 60, 14 * 60 + 29, 14 * 60 + 30, 0].map(|m| a.quiet_at(m)), [false, true, true, false, false]);
+        a.quiet_to = a.quiet_from;
+        assert!(a.quiet_at(0) && a.quiet_at(13 * 60));
+        a.quiet_hours = false;
+        assert!(!a.quiet_at(13 * 60));
+        assert!(!Alerts::default().quiet_at(23 * 60));
+    }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

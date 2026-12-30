@@ -1,11 +1,15 @@
 //! Everything the shell decides without asking Windows. All of it is unit-tested.
 pub mod agents;
+pub mod binds;
 pub mod bubble;
 pub mod calc;
+pub mod clip;
 pub mod codes;
 pub mod config;
+pub mod convert;
 pub mod date;
 pub mod edit;
+pub mod emoji;
 pub mod feeds;
 pub mod i18n;
 pub mod ics;

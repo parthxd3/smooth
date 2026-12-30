@@ -323,9 +323,18 @@ pub fn host() -> Result<isize> {
 /// and one invisible window sized tightly to its active region so fullscreen detectors (such as live
 /// wallpaper engines and Windows itself) do not mistake a focused panel for a fullscreen app.
 pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
+    pair_of(true, x, y, w, h)
+}
+/// The same pair for what lies on the desktop: under the other windows instead of over them.
+pub fn desk_pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
+    let pair = pair_of(false, x, y, w, h)?;
+    lower(&[pair.0, pair.1]);
+    Ok(pair)
+}
+fn pair_of(top: bool, x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
-        let common = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+        let common = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | if top { WS_EX_TOPMOST } else { WINDOW_EX_STYLE(0) };
         let show = CreateWindowExW(common | WS_EX_TRANSPARENT | WS_EX_LAYERED, CLASS, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
         let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
         let input = CreateWindowExW(common, CLASS, &HSTRING::from(smooth_core::APP), WS_POPUP, x, y, 1, 1, None, None, Some(hi.into()), None).inspect_err(|_| destroy(id(show)))?;
@@ -342,6 +351,70 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         }
         Ok((id(show), id(input)))
     }
+}
+/// Is the desktop itself, the window with the icons, the one in front?
+fn desktop_in_front() -> Option<HWND> {
+    unsafe {
+        let front = GetForegroundWindow();
+        let mut name = [0u16; 16];
+        let n = GetClassNameW(front, &mut name) as usize;
+        matches!(String::from_utf16_lossy(&name[..n]).as_str(), "WorkerW" | "Progman").then_some(front)
+    }
+}
+/// Does `h` lie somewhere under `of`?
+fn under(h: HWND, of: HWND) -> bool {
+    unsafe {
+        let mut x = GetWindow(of, GW_HWNDNEXT).unwrap_or_default();
+        while !x.is_invalid() && x != h {
+            x = GetWindow(x, GW_HWNDNEXT).unwrap_or_default();
+        }
+        x == h && !h.is_invalid()
+    }
+}
+fn stays_on_top(h: HWND) -> bool {
+    unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+/// Which window lies right over the desktop, leaving out `ours`, and how many of ours lie between the two.
+fn over_the_desktop(ours: &[isize]) -> Option<(HWND, usize)> {
+    unsafe {
+        let floor = GetShellWindow();
+        if floor.is_invalid() {
+            return None;
+        }
+        let (mut over, mut between) = (GetWindow(floor, GW_HWNDPREV).unwrap_or_default(), 0);
+        while !over.is_invalid() && ours.contains(&id(over)) {
+            between += 1;
+            over = GetWindow(over, GW_HWNDPREV).unwrap_or_default();
+        }
+        Some((over, between))
+    }
+}
+/// Put windows of the desktop where they belong: right over the desktop and under everything else. After Win+D
+/// the desktop is in front of every window, and of these too. Then they stay on top for as long as it is: an
+/// ordinary window that comes forward would tell Windows that the desktop is no longer wanted.
+pub fn lower(ours: &[isize]) {
+    let Some(first) = ours.first().map(|h| hwnd(*h)) else { return };
+    let order = |h: &isize, after: HWND| unsafe {
+        let _ = SetWindowPos(hwnd(*h), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    };
+    let raised = stays_on_top(first);
+    match desktop_in_front() {
+        Some(_) if raised => return,
+        Some(desktop) if under(first, desktop) => return ours.iter().for_each(|h| order(h, HWND_TOPMOST)),
+        Some(_) => {}
+        None if raised => ours.iter().for_each(|h| order(h, HWND_NOTOPMOST)),
+        None => {}
+    }
+    let after = match over_the_desktop(ours) {
+        // They are there already.
+        Some((_, between)) if between == ours.len() => return,
+        // Nothing over the desktop but windows that stay on top: the highest place an ordinary window can have.
+        Some((over, _)) if over.is_invalid() || stays_on_top(over) => HWND_TOP,
+        Some((over, _)) => over,
+        // No desktop, as while Explorer starts again.
+        None => HWND_BOTTOM,
+    };
+    ours.iter().for_each(|h| order(h, after));
 }
 /// Move and resize a window without activating or redrawing it.
 pub fn place(h: isize, x: i32, y: i32, w: i32, h_px: i32) {
@@ -500,6 +573,82 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// With real windows: `cargo test -p smooth-shell -- --ignored the_desktop`.
+    #[test]
+    #[ignore]
+    fn windows_of_the_desktop_lie_right_over_it() {
+        unsafe {
+            let make = || CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), w!(""), WS_POPUP, -400, -400, 40, 40, None, None, None, None).unwrap();
+            let (a, b) = (make(), make());
+            let ours = [id(a), id(b)];
+            for h in [a, b] {
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+                // On top of everything ordinary, where a new window appears.
+                let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            lower(&ours);
+            let (over, between) = over_the_desktop(&ours).expect("a desktop");
+            // Both lie between the desktop and the lowest window of a program, and not on top of them.
+            let under: Vec<isize> = [GetWindow(a, GW_HWNDNEXT), GetWindow(b, GW_HWNDNEXT)].into_iter().map(|h| id(h.unwrap_or_default())).collect();
+            let mut above = 0;
+            let mut h = GetWindow(a, GW_HWNDPREV).unwrap_or_default();
+            while !h.is_invalid() {
+                above += (IsWindowVisible(h).as_bool() && !ours.contains(&id(h))) as usize;
+                h = GetWindow(h, GW_HWNDPREV).unwrap_or_default();
+            }
+            let floor = id(GetShellWindow());
+            // A second time changes nothing.
+            lower(&ours);
+            let again = over_the_desktop(&ours).map(|o| (id(o.0), o.1));
+            for h in [a, b] {
+                let _ = DestroyWindow(h);
+            }
+            println!("over them: {:x}, windows above: {above}, under them: {under:x?}, desktop: {floor:x}", id(over));
+            assert_eq!(between, 2);
+            assert_eq!(again, Some((id(over), 2)));
+            assert!(above > 0, "nothing lies over them");
+            assert!(under.contains(&floor) || under.iter().any(|u| ours.contains(u)), "the desktop is not right under them");
+        }
+    }
+    /// Presses Win+D for real: the desktop comes in front for a moment, and the windows come back.
+    #[test]
+    #[ignore]
+    fn windows_of_the_desktop_stay_in_sight_when_it_comes_in_front() {
+        let win_d = || unsafe {
+            let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } },
+            };
+            SendInput(&[key(VK_LWIN, false), key(VK_D, false), key(VK_D, true), key(VK_LWIN, true)], size_of::<INPUT>() as i32);
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+        };
+        unsafe {
+            let a = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("Static"), w!(""), WS_POPUP, -400, -400, 40, 40, None, None, None, None).unwrap();
+            let ours = [id(a)];
+            let _ = ShowWindow(a, SW_SHOWNOACTIVATE);
+            lower(&ours);
+            let before = GetForegroundWindow();
+            win_d();
+            let desktop = desktop_in_front();
+            let hidden = desktop.is_some_and(|d| under(a, d));
+            lower(&ours);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            // Still the desktop, with the window that was in front under it, and ours over both.
+            let (still, on_top) = (desktop_in_front() == desktop, stays_on_top(a));
+            let covered = desktop.is_some_and(|d| under(before, d));
+            win_d();
+            let back = desktop_in_front().is_none();
+            lower(&ours);
+            let (ordinary, between) = (!stays_on_top(a), over_the_desktop(&ours).map(|o| o.1));
+            let _ = DestroyWindow(a);
+            println!("desktop in front: {:?}; ours was under it: {hidden}; then on top: {on_top}, desktop still shown: {still}, the window before under it: {covered}", desktop.map(id));
+            println!("after the second press: windows back: {back}, ours ordinary again: {ordinary}, right over the desktop: {between:?}");
+            assert!(desktop.is_some(), "the desktop did not come in front");
+            assert!(on_top && still);
+            assert!(back && ordinary);
+            assert_eq!(between, Some(1));
+        }
+    }
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

@@ -35,6 +35,22 @@ pub enum Msg {
     Tray(os::tray::Event),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    /// An option of Windows was changed. If nobody can see that, its name and how it stands now.
+    Tweaked(Result<Option<(String, bool)>, String>),
+    /// What starts with Windows.
+    Startup(Vec<os::startup::Item>),
+    /// One of them was switched, or why not.
+    StartupSet(Option<String>),
+    /// The installed copy is there and waits for this one to end.
+    Installed(Result<(), String>),
+    /// What the command of one's own said.
+    Script(String),
+    /// From whoever makes films of the screen.
+    Capture(os::record::Event),
+    /// A picture of the screen is there, or why not.
+    Picture(Result<PathBuf, String>),
+    /// The newest films and pictures.
+    Films(Vec<String>),
     Copied(Copied),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
@@ -199,6 +215,9 @@ pub struct StatsAsk {
     pub disks: bool,
     pub disk_activity: bool,
     pub top: Option<bool>,
+    /// Each logical processor on its own.
+    pub cores: bool,
+    pub gpu: bool,
 }
 
 /// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
@@ -207,11 +226,18 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
+        let mut gpu = None;
         while let Ok(mut ask) = rx.recv() {
             while let Ok(next) = rx.try_recv() {
                 ask = next;
             }
-            let now = s.sample(ask.disks, ask.disk_activity);
+            let mut now = s.sample(ask.disks, ask.disk_activity, ask.cores);
+            if !ask.gpu {
+                gpu = None;
+            } else if gpu.is_none() {
+                gpu = os::gpu::Meter::new();
+            }
+            now.gpu = gpu.as_mut().map(|g| g.read());
             let list = match ask.top {
                 Some(m) => Some(s.top(6, m)),
                 None => {
@@ -536,4 +562,70 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+static SCRIPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Run the command of the island of one's own, unseen, and say its first line. One at a time, and none for longer than ten seconds.
+pub fn script(link: &Link, command: &str) {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const NO_WINDOW: u32 = 0x0800_0000;
+    if SCRIPT.swap(true, SeqCst) {
+        return;
+    }
+    let (link, command) = (link.clone(), command.to_string());
+    thread("script", move || {
+        let child = Command::new("cmd.exe").raw_arg(format!("/d /c {command}")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn();
+        let said = child.ok().and_then(|mut c| {
+            let mut out = c.stdout.take()?;
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let mut b = vec![];
+                let _ = out.by_ref().take(4096).read_to_end(&mut b);
+                let _ = tx.send(b);
+            });
+            let b = rx.recv_timeout(Duration::from_secs(10)).ok();
+            let _ = c.kill();
+            let _ = c.wait();
+            b
+        });
+        let line = said.map(|b| smooth_core::layout::first_line(&String::from_utf8_lossy(&b), 60)).unwrap_or_default();
+        SCRIPT.store(false, SeqCst);
+        link.send(Msg::Script(line));
+    });
+}
+
+/// A picture of one screen as it is now, into a file.
+pub fn picture(link: &Link, monitor: isize, path: PathBuf) {
+    let link = link.clone();
+    thread("picture", move || {
+        let made = os::record::picture(monitor).map_err(|e| e.message()).and_then(|p| {
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+            }
+            os::image::save_png(&path, &p).map_err(|e| e.message())
+        });
+        link.send(Msg::Picture(made.map(|_| path)));
+    });
+}
+/// The newest films and pictures in the folder.
+pub fn films(link: &Link, folder: PathBuf) {
+    let link = link.clone();
+    thread("films", move || {
+        let kind = |p: &std::path::Path| p.extension().is_some_and(|e| ["mp4", "png"].iter().any(|k| e.eq_ignore_ascii_case(k)));
+        let mut all: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path())).filter(|e| kind(&e.1)).collect();
+        all.sort_by_key(|e| std::cmp::Reverse(e.0));
+        link.send(Msg::Films(all.into_iter().take(3).map(|e| e.1.to_string_lossy().into_owned()).collect()));
+    });
+}
+/// What starts with Windows.
+pub fn startup(link: &Link) {
+    let link = link.clone();
+    thread("startup", move || link.send(Msg::Startup(os::startup::list())));
+}
+pub fn startup_set(link: &Link, i: os::startup::Item, on: bool) {
+    let link = link.clone();
+    // Windows may ask the user first, and waits for the answer.
+    thread("startup", move || link.send(Msg::StartupSet(os::startup::set(i.place, &i.key, on).err().map(|e| e.message()))));
 }

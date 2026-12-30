@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
 mod app;
+mod capture;
 mod clips;
+mod desk;
 mod drop;
 mod guard;
 mod icons;
@@ -32,7 +34,8 @@ const HELP: &str = "smooth [option]
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
-  --install     copy to your programs, with a shortcut
+  --install     copy to your programs, with a shortcut, or bring that copy up to date
+                (--install --no-start leaves the running copy alone)
   --uninstall   remove that copy
   --version";
 
@@ -73,7 +76,16 @@ fn main() {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
-        "--install" => end(install::install()),
+        "--startup" => {
+            if smooth_platform::startup::told(arg(1), arg(2), arg(3)).is_err() {
+                std::process::exit(1);
+            }
+        }
+        "--install" => end(install::install(arg(1) != "--no-start")),
+        "--after" => {
+            guard::ended(arg(1).parse().unwrap_or(0), Duration::from_secs(20));
+            run(false);
+        }
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),

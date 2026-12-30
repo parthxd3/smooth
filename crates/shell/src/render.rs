@@ -88,6 +88,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        // The islands that are off until asked for.
+        "bar-more" => {
+            st.cfg.bar.order = vec![Island::Agenda, Island::Battery, Island::Status, Island::Pill, Island::Apps, Island::Jots];
+            return Some(vec![]);
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -207,7 +212,30 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
+        "menu-bar" => What::Menu(Menu::Bar),
+        "menu-profiles" => What::Menu(Menu::Profiles),
+        "menu-when" => What::Menu(Menu::When(0)),
+        "menu-corner" => What::Menu(Menu::Corner(0)),
+        "menu-desk" => What::Menu(Menu::Desk(smooth_core::config::Gadget::Clock)),
+        "menu-snap" => What::Menu(Menu::Snap(0)),
+        "menu-opacity" => What::Menu(Menu::Opacity(0)),
+        "menu-window" => What::Menu(Menu::Window(st.wins.first().map_or(0, |w| w.hwnd))),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "capture" | "capture-on" => {
+            let on = name == "capture-on";
+            st.cfg.capture.keep = on;
+            st.cfg.capture.mic = on;
+            st.capture.since = on.then(|| Instant::now() - Duration::from_secs(83));
+            if on {
+                st.capture.films = ["Screen\\img105", "Wallpaper\\ThemeC\\img30", "Screen\\img101"].map(|n| format!("C:\\Windows\\Web\\{n}.jpg")).to_vec();
+            }
+            st.stats.gpu = Some(os::stats::Gpu { load: 0.37, used: 5 << 30, total: 12 << 30 });
+            What::Capture
+        }
+        "bar-film" => {
+            st.capture.since = Some(Instant::now());
+            return Some(vec![]);
+        }
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
@@ -215,6 +243,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),
             Some(("widget", i)) => What::Widget(island(i)?),
+            Some(("desk", "weather-unset")) => {
+                st.weather = None;
+                st.cfg.weather.town = None;
+                What::Desk(smooth_core::config::Gadget::Weather)
+            }
+            Some(("desk", i)) => What::Desk(*smooth_core::config::Gadget::ALL.iter().find(|x| format!("{x:?}").to_lowercase() == i)?),
             Some(("pill", mode)) => {
                 if mode != "music" {
                     st.track = None;
@@ -613,7 +647,35 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
+    // A download that was just started, which offers more.
+    st.installed = false;
+    {
+        use os::startup::{Item, Place};
+        let i = |name: &str, place, on, gone, running| Item { place, key: name.into(), name: name.into(), program: format!(r"C:\Windows\{name}.exe"), on, gone, running };
+        st.startup = Some(vec![
+            i("explorer", Place::User, true, false, Some((240 << 20, 63))),
+            i("Audio Console", Place::Everyone, true, false, Some((38 << 20, 0))),
+            i("notepad", Place::User, true, false, None),
+            i("Old Updater", Place::Everyone32, false, true, None),
+            i("regedit", Place::UserFolder, false, false, None),
+        ]);
+    }
+    st.windows = os::tweaks::Now {
+        on: os::tweaks::Tweak::ALL.into_iter().step_by(2).collect(),
+        levels: vec![(os::tweaks::Level::Pointer, 10), (os::tweaks::Level::Wheel, 3), (os::tweaks::Level::KeyRepeat, 31)],
+    };
+    st.stats = os::stats::Stats {
+        gpu: None,
+        cpu: 0.41,
+        mem_used: 27 * GB,
+        mem_total: 32 * GB,
+        disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)],
+        down: 1.4e6,
+        up: 9.2e4,
+        down_total: 3_420_000_000,
+        up_total: 214_000_000,
+        cores: [0.82, 0.35, 0.64, 0.12, 0.47, 0.05, 0.93, 0.28, 0.0, 0.51, 0.18, 0.4, 0.71, 0.09, 0.33, 0.22].to_vec(),
+    };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.ip = "192.168.1.24".into();
@@ -649,6 +711,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
     let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
     st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
+    st.jots = ["Ask Ola about the venue for Friday, and whether the projector is there", "Licence key is in the blue folder", "wt.exe -p PowerShell"].map(String::from).to_vec();
+    st.charge = [(-340, 100), (-300, 96), (-250, 91), (-200, 85), (-150, 62), (-120, 70), (-90, 86), (-60, 84), (-30, 81), (0, 78)].iter().map(|(m, p)| (st.now + m * 60, *p)).collect();
     st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
     st.weather = Some(Weather {
         temp: 17.0,

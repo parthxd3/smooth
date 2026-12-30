@@ -14,7 +14,7 @@ use windows::core::{w, Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Done = windows::core::Result<()>;
@@ -31,14 +31,30 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+/// The program a command starts. Ours are always in quotation marks, but somebody may have changed them.
+fn program(command: &str) -> &Path {
+    let c = command.trim();
+    Path::new(c.strip_prefix('"').map_or(c, |c| c.split('"').next().unwrap_or(c)))
+}
+/// The copy Windows should start: the installed one, which stays where it is. A download may be moved or thrown away.
+fn best() -> PathBuf {
+    Some(installed()).filter(|p| p.is_file()).unwrap_or_else(exe)
+}
+/// Will Windows really start it? Not if it was switched off there, nor if the file is gone.
 pub fn autostart() -> bool {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|c| program(&c).is_file())
+}
+/// Whoever wanted to start with Windows still does after the file was moved. Whether it is switched off stays as it is.
+pub fn mend() {
+    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|c| !program(&c).is_file()) {
+        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", best().display()));
+    }
 }
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", best().display()))
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
         Ok(())
@@ -55,27 +71,25 @@ fn shortcut() -> PathBuf {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
 }
 
-/// Ask the running copy to leave, and wait until its file is free.
-fn stop(file: &Path) -> Done {
-    call(Call::Quit);
-    for _ in 0..60 {
-        if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Err(wrong(tr("Smooth is still running")))
+fn installed() -> PathBuf {
+    home().join("smooth.exe")
+}
+/// Is this the installed copy?
+pub fn here() -> bool {
+    exe().to_string_lossy().to_lowercase() == installed().to_string_lossy().to_lowercase()
 }
 
-/// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
-pub fn install() -> Done {
-    // Shortcuts are written by a COM object.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("smooth.exe"));
-    if from != to {
-        stop(&to)?;
+/// Copy this program to the user's programs, with a shortcut and an entry in Installed apps. One that is there already
+/// is replaced, even while it is running. Tells where it is now.
+pub fn place() -> windows::core::Result<PathBuf> {
+    // Shortcuts are written by a COM object. Which kind of thread this is does not matter to it.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let to = installed();
+    if !here() {
         std::fs::create_dir_all(home()).map_err(wrong)?;
-        std::fs::copy(&from, &to).map_err(wrong)?;
+        // Read and written rather than copied: what Windows noted about a download is not part of the program.
+        let bytes = std::fs::read(exe()).map_err(wrong)?;
+        crate::update::put(&to, &bytes).map_err(wrong)?;
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
@@ -93,20 +107,33 @@ pub fn install() -> Done {
     for (k, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] {
         util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
-    if from != to {
-        // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
-        }
-        Command::new(&to).spawn().map_err(wrong)?;
+    // From now on Windows starts the installed copy, not the downloaded one.
+    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
     }
-    Ok(())
+    Ok(to)
+}
+/// From the command line. The installed copy takes over from the one that is running, unless nothing should be started.
+pub fn install(start: bool) -> Done {
+    let to = place()?;
+    if !start || here() {
+        return Ok(());
+    }
+    if call(Call::Quit).is_some_and(|pid| !crate::guard::ended(pid, Duration::from_secs(20))) {
+        return Err(wrong(tr("Smooth is still running")));
+    }
+    Command::new(&to).spawn().map(drop).map_err(wrong)
+}
+/// From the settings: the installed copy waits for this one to end. Whoever calls this has to see to that.
+pub fn move_in() -> Result<(), String> {
+    let to = place().map_err(|e| e.message())?;
+    Command::new(to).args(["--after", &std::process::id().to_string()]).creation_flags((CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS).0).spawn().map(drop).map_err(|e| e.to_string())
 }
 
 /// After an update: *Installed apps* in Windows should show the version that is there now.
 pub fn refresh() {
-    let to = home().join("smooth.exe");
-    if exe() != to || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
+    let to = installed();
+    if !here() || util::reg_text(HKEY_CURRENT_USER, REMOVE, "DisplayVersion").is_none() {
         return;
     }
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
@@ -120,9 +147,11 @@ pub fn uninstall() -> Done {
     if ask(tr("Remove Smooth from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
     }
-    let to = home().join("smooth.exe");
-    call(Call::Quit);
-    std::thread::sleep(Duration::from_millis(1500));
+    let to = installed();
+    if let Some(pid) = call(Call::Quit) {
+        crate::guard::ended(pid, Duration::from_secs(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
     taskbar::restore();
     if claude_undo().is_ok() {
         // Both were only there to give the status line back.
@@ -142,7 +171,7 @@ pub fn uninstall() -> Done {
         smooth_core::store::forget(&util::data_dir());
     }
     ask(tr("Smooth has been removed."), MB_OK | MB_ICONINFORMATION);
-    if exe() == to {
+    if here() {
         // A running program cannot delete itself, so a command does it a moment later:
         // this one file, and its folder if nothing else is in it.
         let line = format!("/C ping -n 4 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"", to.display(), home().display());
@@ -297,9 +326,15 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::copy;
+    use super::{copy, program};
     use std::path::Path;
 
+    #[test]
+    fn knows_which_program_windows_starts() {
+        assert_eq!(program(r#""C:\My Apps\smooth.exe""#), Path::new(r"C:\My Apps\smooth.exe"));
+        assert_eq!(program(r#" "C:\Apps\smooth.exe" --try"#), Path::new(r"C:\Apps\smooth.exe"));
+        assert_eq!(program(r"C:\My Apps\smooth.exe"), Path::new(r"C:\My Apps\smooth.exe"));
+    }
     #[test]
     fn knows_which_copy_a_status_line_runs() {
         assert_eq!(copy("C:/Apps/smooth.exe --claude-statusline"), Some(Path::new("C:/Apps/smooth.exe")));

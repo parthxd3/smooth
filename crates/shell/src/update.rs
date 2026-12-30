@@ -98,24 +98,39 @@ fn bytes(link: &Link, r: &Release) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 
+fn write(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(file)?;
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+/// Put the new file in place of the program, which stays next to it under its old name.
+fn swap(exe: &Path) -> std::io::Result<()> {
+    let (new, old) = (new(exe), old(exe));
+    make_room(&old, Duration::from_secs(30));
+    // Windows lets a program that is running be renamed, but not overwritten.
+    if exe.exists() {
+        std::fs::rename(exe, &old)?;
+    }
+    std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe)))
+}
+/// Write a program to where another may be, and may be running.
+pub fn put(exe: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write(&new(exe), bytes)?;
+    swap(exe)?;
+    // If it is running, it is cleaned up by the next one.
+    let _ = std::fs::remove_file(old(exe));
+    Ok(())
+}
 fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), String> {
     let (new, old) = (new(exe), old(exe));
-    let write = || {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&new)?;
-        f.write_all(bytes)?;
-        f.sync_all()
-    };
     // A folder that belongs to administrators, for example.
-    write().map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
+    write(&new, bytes).map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
     if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::APP, r.version)) {
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }
-    make_room(&old, Duration::from_secs(30));
-    // Windows lets a program that is running be renamed, but not overwritten.
-    let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
-    swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
+    swap(exe).map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
     let mut c = Command::new(&old);
     c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
@@ -216,6 +231,24 @@ mod tests {
         make_room(&old, Duration::from_secs(20));
         assert!(!old.exists());
         t.join().unwrap();
+    }
+    /// Installing again over a copy that is running, which Windows keeps from being written.
+    #[test]
+    fn a_running_program_can_be_replaced() {
+        let dir = std::env::temp_dir().join(format!("smooth-put-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("smooth.exe");
+        put(&exe, &std::fs::read(r"C:\Windows\System32\ping.exe").unwrap()).unwrap();
+        let mut p = Command::new(&exe).args(["-n", "20", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
+        assert!(std::fs::write(&exe, "no").is_err());
+        put(&exe, b"the next one").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"the next one");
+        assert!(old(&exe).exists() && !new(&exe).exists());
+        let _ = p.kill();
+        p.wait().unwrap();
+        put(&exe, b"one more").unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     /// Something that is not the program must leave the running one alone.
     #[test]

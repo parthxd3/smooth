@@ -28,6 +28,7 @@ if errorlevel 1 (
 
 echo.
 echo Done: %~dp0release\smooth.exe
+echo Install it, or bring the installed copy up to date, with:  release\smooth.exe --install
 echo Try it beside the normal taskbar with:  release\smooth.exe --try
 if not defined SMOOTH_NO_PAUSE pause
 exit /b 0

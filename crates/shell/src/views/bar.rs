@@ -102,6 +102,10 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Agenda => next_words(st).map_or(tr("Nothing planned").to_string(), |(when, what)| format!("{when} {what}")),
+        Island::Battery => st.battery.map_or(String::new(), |b| smooth_core::i18n::percent(b.percent)),
+        Island::Jots => st.jots.len().to_string(),
+        Island::Script => st.script.clone(),
         _ => String::new(),
     }
 }
@@ -119,6 +123,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                         To::Sender => Act::NoteOpen(t.note.id),
                         To::Thread(id) => Act::Agent(id.clone()),
                         To::Update => Act::Open(What::Update),
+                        To::File(p) if p.is_empty() => Act::Open(What::Capture),
+                        To::File(p) => Act::Url(p.clone()),
                     },
                 )
             }
@@ -139,9 +145,34 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Agenda => w("Agenda"),
+        Island::Battery => w("Battery"),
+        Island::Jots => w("Quick notes"),
+        // A click asks the command again.
+        Island::Script => Some((tr("Your command").to_string(), Act::Script)),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
+}
+
+/// As much of a text as an island has room for.
+pub fn short(s: &str, most: usize) -> String {
+    if s.chars().count() <= most {
+        s.to_string()
+    } else {
+        s.chars().take(most.saturating_sub(1)).collect::<String>().trim_end().to_string() + "…"
+    }
+}
+/// When the next thing in the calendar is, and what it is.
+fn next_words(st: &State) -> Option<(String, String)> {
+    let (later, at, whole, what, _) = st.upcoming().into_iter().next()?;
+    let day = if later { tr("Tomorrow") } else { tr("Today") };
+    let when = match (whole, later) {
+        (true, _) => day.to_string(),
+        (false, true) => format!("{day} {}", st.clock(minutes(at))),
+        (false, false) => st.clock(minutes(at)),
+    };
+    Some((when, short(&what, 26)))
 }
 
 /// The AI accounts on the bar, each with the limit that stands for it.
@@ -177,6 +208,14 @@ pub fn limit(ai: &Ai, used: f32) -> String {
         Count::Left => tr("{} left").replace("{}", &p),
         Count::Used => p,
     }
+}
+/// Everything the bar says about the memory. While it is the same, there is nothing to paint again.
+pub fn memory_words(s: &smooth_platform::stats::Stats) -> (String, String, String) {
+    (percent(if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 }), bytes(s.mem_used), bytes(s.mem_total))
+}
+/// The same for the disks, in each of the ways the bar can show them.
+pub fn disk_words(s: &smooth_platform::stats::Stats) -> Vec<(char, String, String, String, String, String)> {
+    s.disks.iter().map(|d| (d.letter, d.label.clone(), bytes(d.free), bytes(d.total), percent(1.0 - d.free as f32 / d.total.max(1) as f32), percent(d.busy))).collect()
 }
 pub fn speed(v: f64) -> String {
     format!("{}{}", bytes(v as u64), tr("/s"))
@@ -283,6 +322,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     s.detail = detail;
                 }
             };
+            // Whoever is being filmed should know.
+            if st.capture.since.is_some() || st.cfg.capture.keep {
+                let film = st.capture.since.is_some();
+                chunk(f, tr("Capture"), tr(if film { "Recording" } else { "Instant replay" }).into(), Act::Toggle(What::Capture), &mut |f| {
+                    f.icon(if film { g::RECORD } else { g::REPLAY }, 14.0, if film { c.bad } else { c.dim });
+                });
+            }
             if let Some(w) = &st.weather {
                 chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
                     f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
@@ -418,6 +464,47 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 let level = st.github.iter().find(|d| d.0 == day.add(-i)).map_or(0, |d| d.1);
                 f.add(10.0, |ui, r| ui.p.fill(r.center(10.0, 10.0), 3.0, level_color(&c, level)));
                 f.gap(if i > 0 { 3.0 } else { 0.0 });
+            }
+        }
+        Island::Agenda => {
+            f.icon(g::CALENDAR, 14.0, c.dim);
+            f.gap(8.0);
+            match next_words(st) {
+                Some((when, what)) => {
+                    f.text(&when, 13.0, 600, c.text);
+                    f.gap(7.0);
+                    f.text(&what, 12.5, 400, c.dim);
+                }
+                None => f.text(tr("Nothing planned"), 12.5, 400, c.dim),
+            }
+        }
+        Island::Battery => match &st.battery {
+            Some(b) => {
+                f.icon(battery_glyph(b), 17.0, if b.percent <= 15 && !b.plugged { c.bad } else { c.text });
+                f.gap(6.0);
+                f.sized(&smooth_core::i18n::percent(b.percent), &smooth_core::i18n::percent(100), 13.0, 600, c.text);
+            }
+            None => {
+                f.icon(g::SPEED, 14.0, c.dim);
+                f.gap(8.0);
+                f.text(st.mode.map_or(tr("Power"), super::quick::mode_name), 12.5, 400, c.text);
+            }
+        },
+        Island::Script => {
+            f.icon(g::CODE, 14.0, c.dim);
+            f.gap(8.0);
+            if st.cfg.bar.script.trim().is_empty() {
+                f.text(tr("Your command"), 12.5, 400, c.dim);
+            } else {
+                f.text(if st.script.is_empty() { "…" } else { &st.script }, 12.5, 600, c.text);
+            }
+        }
+        Island::Jots => {
+            f.icon(g::EDIT, 14.0, c.dim);
+            f.gap(8.0);
+            match st.jots.first() {
+                Some(s) => f.text(&short(s, 22), 12.5, 400, c.text),
+                None => f.text(tr("Quick notes"), 12.5, 400, c.dim),
             }
         }
         Island::ScreenTime => {
