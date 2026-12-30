@@ -9,6 +9,11 @@ if errorlevel 1 (
     goto :failed
 )
 
+rem Where the libraries lie on this computer, with the name of its user, is nobody else's business.
+set "CARGO_DIR=%USERPROFILE%\.cargo"
+if defined CARGO_HOME set "CARGO_DIR=%CARGO_HOME%"
+set "CARGO_ENCODED_RUSTFLAGS=--remap-path-prefix=%CARGO_DIR%=cargo"
+
 echo Building Smooth, release profile. The first build takes a few minutes...
 cargo build --release -p smooth-shell
 if errorlevel 1 (

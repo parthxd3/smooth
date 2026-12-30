@@ -1989,7 +1989,8 @@ pub fn picture(gfx: &Rc<Gfx>, pal: Palette, what: &str, scale: f32) -> Option<(u
     let screen = |m: &Model| {
         let (_, _, cols, rows) = view::cells(&view::plan(m, w, h), &grid, scale);
         let mut s = Screen::new(cols, rows, &m.pal);
-        s.term.feed(include_bytes!("sample.txt"));
+        // Git may have changed the ends of the lines.
+        s.term.feed(include_str!("sample.txt").replace('\r', "").replace('\n', "\r\n").as_bytes());
         Kind::Screen(Box::new(s))
     };
     match what {
