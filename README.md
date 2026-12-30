@@ -95,9 +95,10 @@ volume over the bar, and everywhere with <kbd>Win</kbd>.
 with a switch for each. *Free up space* finds old temporary files, large files, and apps you have not opened for months, and deletes nothing
 without asking.
 
-**Lights** of the motherboard, the graphics card, the case and the mouse follow the desktop: one colour, two that flow, a rainbow, fire, the
-music, the load of the processor or what is on the screen. Off until you switch it on under *Settings → Lights*, where each device can also
-have a look of its own or be left alone. Smooth itself speaks to boards by Gigabyte (with the headers for fans and strips), to some of their
+**Lights** of the motherboard, the graphics card, the case and the mouse follow the desktop, with 40 effects: northern lights, waves, a
+thunderstorm, candles, falling snow, a neon sign or fireworks, the beat of the music and the colours of the album cover, a ring for every key,
+the sun and the weather outside, the time, or what is on the screen. One picture can run across all devices. Off until you switch it on under *Settings → Lights*, where each
+device can also have a look of its own or be left alone. Smooth itself speaks to boards by Gigabyte (with the headers for fans and strips), to some of their
 NVIDIA cards, and to most of the newer devices by Razer. Memory, coolers and everything else follow through [OpenRGB](https://openrgb.org).
 For memory, install [PawnIO](https://pawnio.eu) first, a signed driver, and then OpenRGB with *Install System Service*: Windows lets nobody else
 reach it, and Smooth itself never runs as administrator. The page shows which of the two is missing. Smooth stores nothing in the hardware.
@@ -111,8 +112,22 @@ shows the files on the other side; drop some into the window to upload them. SSH
 **The whiteboard** has a button on the bar. Its panel chooses the tool, colour, thickness, paper and board, and opens the board itself or lets
 you draw on what is on the screen. Pages have no edges: the wheel moves them, <kbd>Ctrl</kbd>+wheel zooms, and the right button erases.
 Every tool has a letter, colours are <kbd>1</kbd>…<kbd>8</kbd>, <kbd>Shift</kbd> keeps lines straight, and <kbd>F11</kbd> fills the screen.
-Sums written by hand or typed are answered next to the line: arithmetic, fractions, powers, roots, equations, and formulas whose letters have a value on
-the page. *Solve maths* in the panel or the window switches that off.
+What is chosen can be made larger or smaller, put in front or behind, and turned from handwriting into text.
+
+Sums written by hand or typed are answered next to the line. *Solve maths* in the panel or the window switches that off. It knows:
+
+| | |
+|---|---|
+| Arithmetic | fractions, powers, roots, `%`, `5!`, `\|x\|`, `sin 60°`, `log₂8`, `ncr(49; 6)`, `gcd`, `median`, complex numbers; √8 stays `2√2` and is also given as a number |
+| Letters | `(x+2)(x−3) =` multiplies out, `x²−9 =` takes apart, and formulas such as `F = ma` use the values on the page |
+| Equations | of any degree, with `sin`, `eˣ` or fractions, several with several unknowns, and inequalities such as `x² < 2` |
+| Calculus | `d/dx`, `f'(x)`, `∫` with and without limits, `Σ`, `Π` and `lim` |
+| Pictures | `y = x² − 4` becomes a graph with its zeros and turning points |
+| Units | `10 km in miles =`, `20 °C in °F =` |
+
+Choose an answer to see the steps that lead to it. If a line was misread, choose it, press the pencil and type what it says: the whiteboard learns
+your handwriting that way, and reads the next lines better.
+
 Pages stay on your computer and can be copied or saved as pictures. For keys of your own, `whiteboard` and `draw on screen` are names under
 *Settings → Shortcuts*. To take the button off the bar, use *Settings → Bar → Islands → Whiteboard*.
 

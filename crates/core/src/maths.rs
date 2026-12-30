@@ -1,563 +1,328 @@
-//! What is written on the whiteboard, worked out: `1+2=`, `2x+3=7`, or a formula whose letters have values on the same page.
+//! What is written on the whiteboard, worked out: `1+2=`, `2x+3=7`, `∫ x² dx =`, or a formula whose letters have values on the same page.
+//!
+//! `read` makes something of a line, `algebra` keeps numbers and letters exactly, `calculus` knows slopes, areas and long sums, `solve` finds
+//! what a letter has to be, `show` writes numbers, and `graph` draws.
 use crate::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The longest line that is looked at, and how deep brackets can lie in each other.
-const LONG: usize = 400;
-const DEEP: u32 = 48;
-/// The highest power of an unknown that is solved exactly, and not by trying.
-const POWERS: usize = 12;
+mod algebra;
+mod calculus;
+mod graph;
+mod read;
+mod show;
+mod solve;
+mod steps;
+pub use graph::{thinned, Graph};
+pub use read::makes_sense;
 
-#[derive(Clone, Debug, PartialEq)]
-enum E {
-    Num(f64),
-    Var(char),
-    Neg(Box<E>),
-    Two(char, Box<E>, Box<E>),
-    Fn(&'static str, Box<E>),
+use algebra::{of, Atom, How, Sum, Q};
+use read::{Said, E};
+use solve::Together;
+
+/// The letters that have a value: how much, and the same exactly.
+#[derive(Clone, Debug, Default)]
+pub struct Known {
+    v: BTreeMap<char, f64>,
+    s: BTreeMap<char, Sum>,
 }
-type Known = BTreeMap<char, f64>;
-
-const NAMES: [&str; 12] = ["asin", "acos", "atan", "sqrt", "sin", "cos", "tan", "log", "ln", "abs", "exp", "pi"];
-
-struct P {
-    c: Vec<char>,
-    i: usize,
-    depth: u32,
+impl Known {
+    fn put(&mut self, x: char, v: f64, s: Option<Sum>) {
+        self.v.insert(x, v);
+        // What is not known exactly is at least known to its last digit.
+        if let Some(s) = s.or_else(|| Q::of(v).map(Sum::q)) {
+            self.s.insert(x, s);
+        }
+    }
+    fn has(&self, x: char) -> bool {
+        self.v.contains_key(&x)
+    }
+    fn without(&self, x: char) -> Known {
+        let mut k = self.clone();
+        k.v.remove(&x);
+        k.s.remove(&x);
+        k
+    }
+    fn with(&self, x: char, v: f64) -> Known {
+        let mut k = self.without(x);
+        k.v.insert(x, v);
+        k
+    }
 }
-impl P {
-    fn peek(&self) -> Option<char> {
-        self.c.get(self.i).copied()
+
+/// What belongs behind a line.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answer {
+    pub text: Option<String>,
+    pub graph: Option<Graph>,
+    /// How one gets there, with the answer at the end; empty if there is nothing to explain.
+    pub steps: Vec<String>,
+}
+
+/// Whether a line says something about numbers that is not so.
+pub fn untrue(line: &str) -> bool {
+    let Some(Said::Is(l, r)) = read::page(&[line.to_string()], true).pop().flatten() else { return false };
+    let mut x = BTreeSet::new();
+    l.vars(&mut x);
+    r.vars(&mut x);
+    let k = Known::default();
+    let (a, b) = (l.value(&k), r.value(&k));
+    x.is_empty() && a.is_finite() && b.is_finite() && (a - b).abs() > 1e-6 * a.abs().max(b.abs()).max(1.0)
+}
+
+/// Areas without limits, written out. Says whether there were any.
+fn areas(e: &E, k: &Known) -> Option<(E, bool)> {
+    if let E::Area(x, inside, None) = e {
+        let s = calculus::whole(&of(inside, &k.without(*x))?.tidy()?, *x)?;
+        return Some((s.back(), true));
     }
-    fn eat(&mut self, c: char) -> bool {
-        let ok = self.peek() == Some(c);
-        self.i += ok as usize;
-        ok
-    }
-    fn name(&self) -> Option<&'static str> {
-        let rest = &self.c[self.i..];
-        NAMES.into_iter().find(|n| n.chars().enumerate().all(|(k, c)| rest.get(k).is_some_and(|r| r.eq_ignore_ascii_case(&c))))
-    }
-    fn deeper(&mut self) -> Option<()> {
-        self.depth += 1;
-        (self.depth <= DEEP).then_some(())
-    }
-    fn sum(&mut self) -> Option<E> {
-        self.deeper()?;
-        let mut v = self.product()?;
-        while let Some(c @ ('+' | '-')) = self.peek() {
-            self.i += 1;
-            v = E::Two(c, v.into(), self.product()?.into());
-        }
-        self.depth -= 1;
-        Some(v)
-    }
-    fn product(&mut self) -> Option<E> {
-        let mut v = self.signed()?;
-        loop {
-            let c = match self.peek() {
-                Some(c @ ('*' | '/')) => {
-                    self.i += 1;
-                    c
-                }
-                // Side by side is times.
-                _ if self.begins() => '*',
-                _ => return Some(v),
-            };
-            v = E::Two(c, v.into(), self.signed()?.into());
+    let mut any = false;
+    let e = e.each(&mut |e| {
+        let (e, new) = areas(e, k)?;
+        any |= new;
+        Some(e)
+    })?;
+    Some((e, any))
+}
+/// Whether it is only a sum of products already, like `3x² + 2`: how many parts it has.
+fn flat(e: &E) -> Option<usize> {
+    fn single(e: &E, seen: &mut Vec<Option<char>>) -> bool {
+        let mut new = |c: Option<char>| {
+            let is = !seen.contains(&c);
+            seen.push(c);
+            is
+        };
+        match e {
+            E::Num(_) => new(None),
+            E::Var(c) => new(Some(*c)),
+            E::Two('*', a, b) => single(a, seen) && single(b, seen),
+            E::Two('^', a, b) => matches!(**a, E::Var(c) if new(Some(c))) && b.bare(),
+            _ => false,
         }
     }
-    /// Whether something starts here that can stand behind a factor without a sign.
-    fn begins(&self) -> bool {
-        // Two numbers in a row are a slip of the pen.
-        let after_digit = self.i > 0 && matches!(self.c[self.i - 1], '0'..='9' | '.');
-        self.peek().is_some_and(|c| c == '(' || c == 'π' || c.is_ascii_alphabetic() || c.is_ascii_digit() && !after_digit)
+    match e {
+        E::Two('+' | '-', a, b) => Some(flat(a)? + flat(b)?),
+        E::Neg(a) => flat(a),
+        e => single(e, &mut vec![]).then_some(1),
     }
-    fn signed(&mut self) -> Option<E> {
-        let mut neg = false;
-        while let Some(c @ ('-' | '+')) = self.peek() {
-            neg ^= c == '-';
-            self.i += 1;
-        }
-        let v = self.power()?;
-        Some(if neg { E::Neg(v.into()) } else { v })
-    }
-    fn power(&mut self) -> Option<E> {
-        let mut v = self.atom()?;
-        loop {
-            v = match self.peek() {
-                Some('!') => E::Fn("!", v.into()),
-                Some('%') => E::Two('/', v.into(), E::Num(100.0).into()),
-                Some('°') => E::Two('*', v.into(), E::Num(std::f64::consts::PI / 180.0).into()),
-                _ => break,
-            };
-            self.i += 1;
-        }
-        if self.eat('^') {
-            self.deeper()?;
-            v = E::Two('^', v.into(), self.signed()?.into());
-            self.depth -= 1;
-        }
-        Some(v)
-    }
-    fn atom(&mut self) -> Option<E> {
-        if self.eat('(') {
-            let v = self.sum()?;
-            return self.eat(')').then_some(v);
-        }
-        let s = self.i;
-        while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '.') {
-            self.i += 1;
-        }
-        if self.i > s {
-            return self.c[s..self.i].iter().collect::<String>().parse().ok().map(E::Num);
-        }
-        if self.eat('π') {
-            return Some(E::Num(std::f64::consts::PI));
-        }
-        if let Some(n) = self.name() {
-            self.i += n.len();
-            if n == "pi" {
-                return Some(E::Num(std::f64::consts::PI));
+}
+/// A line that was read, as somebody would type it: `(1)/(2)x^(2)` is `1/2x²`, but for brackets that mean something.
+pub fn written(line: &str) -> String {
+    let c: Vec<char> = line.chars().collect();
+    let close = |at: usize| {
+        let mut deep = 0;
+        (at..c.len()).find(|i| {
+            deep += (c[*i] == '(') as i32 - (c[*i] == ')') as i32;
+            deep == 0
+        })
+    };
+    // One number, or one letter.
+    let single = |s: &str| !s.is_empty() && (s.chars().all(|c| c.is_ascii_digit()) || s.chars().count() == 1 && s.chars().all(char::is_alphabetic));
+    let small = |s: &str, from: &str, to: &str| s.chars().map(|c| from.chars().position(|f| f == c).and_then(|i| to.chars().nth(i))).collect::<Option<String>>();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        let end = if c[i] == '(' { close(i) } else { None };
+        let Some(end) = end else {
+            match c[i] {
+                '&' => out.push(' '),
+                '*' => out.push('·'),
+                '-' => out.push('−'),
+                d => out.push(d),
             }
-            self.deeper()?;
-            // `sin²x`, and `sin 2x` without brackets.
-            let raised = if self.eat('^') { Some(self.signed()?) } else { None };
-            let mut of = self.power()?;
-            let bracket = self.c.get(self.i - 1) == Some(&')');
-            while !bracket && self.begins() && self.name().is_none_or(|n| n == "pi") {
-                of = E::Two('*', of.into(), self.power()?.into());
-            }
-            self.depth -= 1;
-            let v = E::Fn(n, of.into());
-            return Some(match raised {
-                Some(r) => E::Two('^', v.into(), r.into()),
-                None => v,
-            });
-        }
-        let c = self.peek().filter(|c| c.is_ascii_alphabetic())?;
-        self.i += 1;
-        Some(if c == 'e' { E::Num(std::f64::consts::E) } else { E::Var(c) })
-    }
-}
-
-/// The signs people write, as the ones that are read here.
-fn plain(s: &str, comma: bool) -> String {
-    let s = if comma { s.to_string() } else { crate::calc::ungroup(s) };
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '×' | '·' | '⋅' | '∙' | '∗' => out.push('*'),
-            '÷' | ':' => out.push('/'),
-            '−' | '–' => out.push('-'),
-            ',' => out.push('.'),
-            '√' => out += "sqrt",
-            '²' => out += "^2",
-            '³' => out += "^3",
-            '[' | '{' => out.push('('),
-            ']' | '}' => out.push(')'),
-            c if c.is_whitespace() => {}
-            c => out.push(c),
+            i += 1;
+            continue;
+        };
+        let inner: String = c[i + 1..end].iter().collect();
+        let (before, after) = (out.chars().last(), c.get(end + 1).copied());
+        i = end + 1;
+        let plain = |d: Option<char>| !d.is_some_and(|d| d.is_alphanumeric() || matches!(d, '(' | ')' | '.' | ','));
+        if let (Some('^'), Some(s)) = (before, small(&inner, "0123456789-nx", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻ⁿˣ").filter(|s| !s.is_empty())) {
+            out.pop();
+            out += &s;
+        } else if let (Some('_'), Some(s)) = (before, small(&inner, "0123456789", "₀₁₂₃₄₅₆₇₈₉").filter(|s| !s.is_empty())) {
+            out.pop();
+            out += &s;
+        } else if single(&inner)
+            && (before == Some('/') && plain(after) || after == Some('/') && plain(before) || before == Some('√') && plain(after) || matches!(before, Some('^' | '_')) && plain(after))
+        {
+            out += &inner;
+        } else {
+            out = format!("{out}({})", written(&inner));
         }
     }
     out
 }
-fn parse(s: &str) -> Option<E> {
-    let mut p = P { c: s.chars().collect(), i: 0, depth: 0 };
-    let e = p.sum()?;
-    (p.i == p.c.len()).then_some(e)
+/// `Total =`: letters that are words, and no sum.
+fn wordy(line: &str) -> bool {
+    let mut s = line.to_lowercase();
+    for n in ["arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "sqrt", "cbrt", "sin", "cos", "tan", "log", "exp", "abs", "lim"] {
+        s = s.replace(n, " ");
+    }
+    let runs = s.split(|c: char| !c.is_alphabetic() || c == '·');
+    let letters = line.chars().all(|c| c.is_alphabetic() || c.is_whitespace() || matches!(c, '=' | '?' | '.' | ','));
+    letters || runs.into_iter().any(|r| r.chars().count() > 3)
 }
-
-/// A line with an equals sign in it.
-#[derive(Debug)]
-enum Said {
-    /// `1+2=`
-    Asks(E),
-    /// Both sides are there.
-    Is(E, E),
-}
-fn said(line: &str, comma: bool) -> Option<Said> {
-    // Between two digits a space may be anything, so words of numbers are left alone.
-    if line.chars().count() > LONG {
+/// What is asked about letters nobody knows: multiplied out, put together, or as a product.
+fn letters(e: &E, line: &str, new: bool, k: &Known, how: How) -> Option<String> {
+    if wordy(line) && !new {
         return None;
     }
-    let s = plain(line, comma);
-    let parts: Vec<&str> = s.split('=').collect();
-    match parts[..] {
-        [l, ""] => Some(Said::Asks(parse(l)?)),
-        // `1+2=3+4=`: the end of it counts.
-        [l, m, ""] => {
-            parse(l)?;
-            Some(Said::Asks(parse(m)?))
-        }
-        [l, r] => Some(Said::Is(parse(l)?, parse(r)?)),
-        _ => None,
+    let (e, any) = areas(e, k)?;
+    if let E::Row('+', x, v) = &e {
+        let s = calculus::summed(*x, &v.0, &v.1, &v.2, k)?;
+        return Some(s.factored(how).unwrap_or_else(|| s.write(how)));
     }
+    let s = of(&e, k)?.tidy()?;
+    if any {
+        // Some number may stand behind it, which has no slope.
+        return Some(format!("{} + C", s.write(how)));
+    }
+    let below = s.0.keys().flatten().any(|a| a.1.n < 0 && !matches!(a.0, Atom::Fn(..)));
+    let text = if below && s.0.len() > 1 {
+        let (a, b) = s.fraction()?;
+        solve::ratio(&a, &b, how)
+    } else {
+        s.write(how)
+    };
+    let long = |s: &str| s.chars().count();
+    if !new && (flat(&e) == Some(s.0.len()) || show::same(&text, line)) {
+        // Nothing to put together, so the other way round.
+        return s.factored(how).filter(|t| !show::same(t, line));
+    }
+    if s.0.len() > 4 {
+        if let Some(t) = s.factored(how).filter(|t| long(t) < long(&text) && !show::same(t, line)) {
+            return Some(t);
+        }
+    }
+    (long(&text) <= 160 && !show::same(&text, line)).then_some(text)
 }
-/// Whether a line can be understood at all.
-pub fn makes_sense(line: &str) -> bool {
-    said(line, true).is_some()
-}
-
-impl E {
-    fn vars(&self, to: &mut BTreeSet<char>) {
-        match self {
-            E::Num(_) => {}
-            E::Var(c) => {
-                to.insert(*c);
-            }
-            E::Neg(a) | E::Fn(_, a) => a.vars(to),
-            E::Two(_, a, b) => {
-                a.vars(to);
-                b.vars(to);
-            }
-        }
+/// The answer to `…=`.
+fn asked(e: &E, line: &str, new: bool, k: &Known, how: How, (all, found): (&[Option<Said>], &BTreeMap<char, String>)) -> Option<String> {
+    if e.bare() && !new {
+        return None;
     }
-    /// A number as it stands, perhaps with a sign.
-    fn bare(&self) -> bool {
-        match self {
-            E::Num(_) => true,
-            E::Neg(a) => a.bare(),
-            _ => false,
+    let mut left = BTreeSet::new();
+    e.vars(&mut left);
+    left.retain(|c| !k.has(*c));
+    if let E::Var(x) = e {
+        if left.is_empty() {
+            return k.v[x].is_finite().then(|| show::show(k.v[x], k.s.get(x), how, line));
         }
-    }
-    fn value(&self, k: &Known) -> f64 {
-        match self {
-            E::Num(v) => *v,
-            E::Var(c) => k.get(c).copied().unwrap_or(f64::NAN),
-            E::Neg(a) => -a.value(k),
-            E::Two(op, a, b) => {
-                let (a, b) = (a.value(k), b.value(k));
-                match op {
-                    '+' => a + b,
-                    '-' => a - b,
-                    '*' => a * b,
-                    '/' if b == 0.0 => f64::NAN,
-                    '/' => a / b,
-                    _ => a.powf(b),
-                }
-            }
-            E::Fn(n, a) => {
-                let v = a.value(k);
-                match *n {
-                    "sqrt" => v.sqrt(),
-                    // A hair next to nothing is nothing: `sin(π)`.
-                    "sin" => near(v.sin()),
-                    "cos" => near(v.cos()),
-                    "tan" if near(v.cos()) == 0.0 => f64::NAN,
-                    "tan" => near(v.tan()),
-                    "asin" => v.asin(),
-                    "acos" => v.acos(),
-                    "atan" => v.atan(),
-                    "ln" => v.ln(),
-                    "log" => v.log10(),
-                    "exp" => v.exp(),
-                    "abs" => v.abs(),
-                    // Of whole numbers, and 170 is the last whose result fits.
-                    _ if v < 0.0 || v > 170.0 || v.fract() != 0.0 => f64::NAN,
-                    _ => (1..=v as u32).map(f64::from).product(),
-                }
-            }
+        // An equation above has said it already, if it has several answers.
+        if let Some(t) = found.get(x) {
+            return Some(t.clone());
         }
-    }
-    /// As a sum of powers of `x`: what goes with 1, x, x²… Nothing if it is not one.
-    fn poly(&self, x: char, k: &Known) -> Option<Vec<f64>> {
-        let mut own = BTreeSet::new();
-        self.vars(&mut own);
-        if !own.contains(&x) {
-            return Some(vec![self.value(k)]).filter(|v| v[0].is_finite());
-        }
-        let times = |a: &[f64], b: &[f64]| {
-            let mut v = vec![0.0; a.len() + b.len() - 1];
-            for (i, p) in a.iter().enumerate() {
-                for (j, q) in b.iter().enumerate() {
-                    v[i + j] += p * q;
-                }
-            }
-            (v.len() <= POWERS + 1).then_some(v)
-        };
-        match self {
-            E::Var(_) => Some(vec![0.0, 1.0]),
-            E::Neg(a) => Some(a.poly(x, k)?.iter().map(|v| -v).collect()),
-            E::Two(op @ ('+' | '-'), a, b) => {
-                let (mut a, b) = (a.poly(x, k)?, b.poly(x, k)?);
-                a.resize(a.len().max(b.len()), 0.0);
-                b.iter().enumerate().for_each(|(i, v)| a[i] += if *op == '+' { *v } else { -v });
-                Some(a)
-            }
-            E::Two('*', a, b) => times(&a.poly(x, k)?, &b.poly(x, k)?),
-            E::Two('/', a, b) => match b.poly(x, k)?[..] {
-                [by] if by != 0.0 => Some(a.poly(x, k)?.iter().map(|v| v / by).collect()),
-                _ => None,
-            },
-            E::Two('^', a, b) => match b.poly(x, k)?[..] {
-                [n] if n.fract() == 0.0 && (0.0..=POWERS as f64).contains(&n) => {
-                    let a = a.poly(x, k)?;
-                    (0..n as usize).try_fold(vec![1.0], |v, _| times(&v, &a))
-                }
-                _ => None,
-            },
+        // `a=` asks for the formula with that letter, turned round.
+        return all.iter().flatten().find_map(|s| match s {
+            Said::Is(l, r) if l.has(*x) || r.has(*x) => solve::turned(l, r, *x, k, how),
             _ => None,
-        }
-    }
-}
-fn near(v: f64) -> f64 {
-    if v.abs() < 1e-15 {
-        0.0
-    } else {
-        v
-    }
-}
-
-/// Where `f` goes through nothing between two places on different sides of it.
-fn between(f: &impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> f64 {
-    let up = f(a) < 0.0;
-    for _ in 0..200 {
-        let m = (a + b) / 2.0;
-        if m == a || m == b {
-            break;
-        }
-        if (f(m) < 0.0) == up {
-            a = m
-        } else {
-            b = m
-        }
-    }
-    (a + b) / 2.0
-}
-/// All real places where a sum of powers is nothing. Between two turning points there is at most one.
-fn roots(p: &[f64]) -> Vec<f64> {
-    let n = p.len() - 1;
-    match n {
-        0 => return vec![],
-        1 => return vec![-p[0] / p[1]],
-        2 => {
-            let (a, b, c) = (p[2], p[1], p[0]);
-            let d = b * b - 4.0 * a * c;
-            // What only the rounding made less or more than nothing.
-            if d.abs() <= 1e-12 * (b * b).max((4.0 * a * c).abs()) {
-                return vec![-b / (2.0 * a)];
-            }
-            if d < 0.0 {
-                return vec![];
-            }
-            // The one that does not lose digits, and the other from it.
-            let q = -(b + d.sqrt().copysign(b)) / 2.0;
-            let mut v = vec![q / a, c / q];
-            v.sort_by(f64::total_cmp);
-            return v;
-        }
-        _ => {}
-    }
-    let f = |x: f64| p.iter().rev().fold(0.0, |v, c| v * x + c);
-    let slope: Vec<f64> = p.iter().enumerate().skip(1).map(|(i, c)| c * i as f64).collect();
-    let far = 1.0 + p[..n].iter().map(|c| (c / p[n]).abs()).fold(0.0, f64::max);
-    let mut at = vec![-far];
-    at.extend(roots(&slope));
-    at.push(far);
-    let mut v: Vec<f64> = vec![];
-    for x in &at {
-        // It may only touch.
-        let size: f64 = p.iter().enumerate().map(|(i, c)| (c * x.powi(i as i32)).abs()).sum();
-        if f(*x).abs() <= 1e-12 * size {
-            v.push(*x);
-        }
-    }
-    for w in at.windows(2) {
-        if f(w[0]) * f(w[1]) < 0.0 {
-            v.push(between(&f, w[0], w[1]));
-        }
-    }
-    v.sort_by(f64::total_cmp);
-    v.dedup_by(|a, b| (*a - *b).abs() <= 1e-7 * (1.0 + b.abs()));
-    v
-}
-/// The same for anything else, by looking at many places. The nearest to nothing first; it may miss some.
-fn found(f: impl Fn(f64) -> f64) -> Vec<f64> {
-    let at = |i: i32| (i as f64 * 0.005 + 0.000_37).sinh();
-    let mut v: Vec<f64> = vec![];
-    let mut last = (at(-1801), f(at(-1801)));
-    for i in -1800..=1800 {
-        let now = (at(i), f(at(i)));
-        if last.1.is_finite() && now.1.is_finite() && last.1 * now.1 < 0.0 {
-            let x = between(&f, last.0, now.0);
-            // Where it jumps from one side to the other there is no solution.
-            if f(x).abs() <= 1e-6 * (last.1.abs() + now.1.abs()) {
-                v.push(x);
-            }
-        }
-        last = now;
-    }
-    v.sort_by(|a, b| a.abs().total_cmp(&b.abs()));
-    v
-}
-
-/// The fraction a number is, if its bottom is small.
-fn fraction(v: f64) -> Option<(i64, i64)> {
-    (2..=999).find_map(|q| {
-        let p = v * q as f64;
-        ((p - p.round()).abs() < 1e-9 * p.abs().max(1.0) && p.abs() < 1e9).then_some((p.round() as i64, q))
-    })
-}
-/// A number to be read: whole, with a few digits, or as a fraction and about how much that is.
-fn show(v: f64, comma: bool) -> String {
-    let dot = |s: String| if comma { s.replace('.', ",") } else { s };
-    let v = if v.abs() < 1e-12 { 0.0 } else { v };
-    let whole = v.round();
-    if v.abs() < 1e15 && (v - whole).abs() <= 1e-9 * v.abs().max(1.0) && (whole != 0.0 || v == 0.0) {
-        return format!("{}", whole as i64);
-    }
-    if !(1e-4..1e15).contains(&v.abs()) {
-        let s = format!("{v:.5e}");
-        let (a, b) = s.split_once('e').unwrap_or((&s, "0"));
-        let up: String = b.chars().map(|c| if c == '-' { '⁻' } else { ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][c as usize - '0' as usize] }).collect();
-        return dot(format!("{} · 10{up}", a.trim_end_matches('0').trim_end_matches('.')));
-    }
-    // Six digits that count, and all in front of the point.
-    let digits = (5 - v.abs().log10().floor() as i32).clamp(2, 9) as usize;
-    let s = format!("{v:.digits$}");
-    let s = dot(s.trim_end_matches('0').trim_end_matches('.').to_string());
-    let exact = (v * 1e6 - (v * 1e6).round()).abs() < 1e-9 * (v * 1e6).abs().max(1.0) && digits >= 1 && {
-        let k = 10f64.powi(digits as i32);
-        (v * k - (v * k).round()).abs() < 1e-7
-    };
-    if exact {
-        return s;
-    }
-    match fraction(v) {
-        Some((p, q)) => format!("{p}/{q} ≈ {s}"),
-        None => format!("≈ {s}"),
-    }
-}
-/// `x = 2`, or `x ≈ 1.41421`.
-fn equals(x: char, v: f64, comma: bool) -> String {
-    let s = show(v, comma);
-    match s.strip_prefix("≈ ") {
-        Some(s) => format!("{x} ≈ {s}"),
-        None => format!("{x} = {s}"),
-    }
-}
-
-/// The unknown of an equation, if it is the only one.
-fn alone(l: &E, r: &E, x: char, k: &Known, comma: bool) -> (Option<String>, Option<f64>) {
-    let k = &{
-        let mut k = k.clone();
-        k.remove(&x);
-        k
-    };
-    let all = if let (Some(mut p), Some(q)) = (l.poly(x, k), r.poly(x, k)) {
-        let size = p.iter().chain(&q).fold(0.0f64, |m, c| m.max(c.abs()));
-        p.resize(p.len().max(q.len()), 0.0);
-        q.iter().enumerate().for_each(|(i, c)| p[i] -= c);
-        while p.len() > 1 && p[p.len() - 1].abs() <= 1e-13 * size {
-            p.pop();
-        }
-        if p.len() == 1 {
-            let every = p[0].abs() <= 1e-12 * size;
-            return (Some(tr(if every { "True for every number" } else { "No solution" }).into()), None);
-        }
-        let v = roots(&p);
-        if v.is_empty() {
-            return (Some(tr("No real solution").into()), None);
-        }
-        v
-    } else {
-        found(|v| {
-            let mut k = k.clone();
-            k.insert(x, v);
-            l.value(&k) - r.value(&k)
-        })
-    };
-    if all.is_empty() {
-        return (None, None);
-    }
-    let only = (all.len() == 1).then(|| all[0]);
-    let more = if all.len() > 4 { "; …" } else { "" };
-    let mut all: Vec<f64> = all.into_iter().take(4).collect();
-    all.sort_by(f64::total_cmp);
-    if let [a, b] = all[..] {
-        if (a + b).abs() < 1e-12 * b.abs() {
-            let s = equals(x, b, comma);
-            // A fraction and its value would need the sign twice.
-            if !s.contains('/') {
-                return (Some(s.replacen("= ", "= ±", 1).replacen("≈ ", "≈ ±", 1)), None);
-            }
-        }
-    }
-    (Some(all.iter().map(|v| equals(x, *v, comma)).collect::<Vec<_>>().join("; ") + more), only)
-}
-
-/// As many unknowns as equations, none of them raised or multiplied with another.
-fn together(eqs: &[(&E, &E)], x: &[char], k: &Known) -> Option<Vec<f64>> {
-    let n = x.len();
-    let at = |e: &(&E, &E), v: &[f64]| {
-        let mut k = k.clone();
-        x.iter().zip(v).for_each(|(x, v)| {
-            k.insert(*x, *v);
         });
-        e.0.value(&k) - e.1.value(&k)
-    };
-    let mut m: Vec<Vec<f64>> = vec![];
-    for e in eqs {
-        let zero = at(e, &vec![0.0; n]);
-        let mut row: Vec<f64> = (0..n).map(|i| at(e, &(0..n).map(|j| (i == j) as u8 as f64).collect::<Vec<_>>()) - zero).collect();
-        // At some other place it has to be what these say.
-        let v: Vec<f64> = (0..n).map(|i| 1.7 + 0.9 * i as f64).collect();
-        let say: f64 = zero + row.iter().zip(&v).map(|(a, b)| a * b).sum::<f64>();
-        let is = at(e, &v);
-        if !is.is_finite() || (say - is).abs() > 1e-9 * (1.0 + is.abs()) {
-            return None;
-        }
-        row.push(-zero);
-        m.push(row);
     }
-    for i in 0..n {
-        let best = (i..m.len()).max_by(|a, b| m[*a][i].abs().total_cmp(&m[*b][i].abs()))?;
-        m.swap(i, best);
-        if m[i][i].abs() < 1e-10 {
-            return None;
+    let unreal = |s: &Sum| s.has(&Atom::I);
+    if left.is_empty() || left.iter().eq([&'i']) {
+        let v = e.value(k);
+        let s = of(e, k).and_then(Sum::tidy);
+        if let Some(s) = s.as_ref().filter(|s| unreal(s)) {
+            // The root of -1 is only there for those who asked for it.
+            let meant = !left.is_empty() || k.s.values().any(unreal);
+            return Some(if meant { s.write(how) } else { tr("Not defined").into() });
         }
-        for j in (0..m.len()).filter(|j| *j != i) {
-            let by = m[j][i] / m[i][i];
-            for c in i..=n {
-                m[j][c] -= by * m[i][c];
+        let v = if left.is_empty() { v } else { s.as_ref()?.value(k) };
+        let endless = v.is_infinite() && matches!(e, E::Goes(..));
+        return Some(if v.is_finite() || endless { show::show(v, s.as_ref().filter(|s| s.plain()), how, line) } else { tr("Not defined").into() });
+    }
+    letters(e, line, new, k, how)
+}
+
+fn together(t: &Together, x: &[char], how: How) -> String {
+    let write = |v: &[f64], apart: &str| x.iter().zip(v).map(|(x, v)| show::equals(*x, *v, None, how)).collect::<Vec<_>>().join(apart);
+    match t {
+        Together::One(v) => write(v, "; "),
+        Together::Several(all, more) => all.iter().map(|v| write(v, ", ")).collect::<Vec<_>>().join("; ") + if *more { "; …" } else { "" },
+        Together::Never => tr("No solution").into(),
+    }
+}
+/// Several systems that share their letters: as many lines in a row as they have unknowns, first those that look alike.
+fn apart(group: &[usize], said: &[Option<Said>], k: &Known, how: &impl Fn(usize) -> How, out: &mut [Answer]) {
+    let is = |n: usize| if let Some(Said::Is(l, r)) = &said[n] { Some((l, r)) } else { None };
+    let curve = |n: usize| is(n).is_some_and(|(l, _)| l == &E::Var('y'));
+    let mut done = vec![false; group.len()];
+    for alike in [true, false] {
+        for from in 0..group.len() {
+            for many in 2..=(group.len() - from).min(4) {
+                let these = &group[from..from + many];
+                if done[from..from + many].contains(&true) || alike && these.iter().any(|n| curve(*n) != curve(these[0])) {
+                    break;
+                }
+                let eqs: Vec<(&E, &E)> = these.iter().filter_map(|n| is(*n)).collect();
+                let mut x = BTreeSet::new();
+                eqs.iter().for_each(|e| {
+                    e.0.vars(&mut x);
+                    e.1.vars(&mut x);
+                });
+                x.retain(|c| !k.has(*c));
+                if x.len() != many {
+                    continue;
+                }
+                let x: Vec<char> = x.into_iter().collect();
+                calculus::begin();
+                if let Some(t) = solve::together(&eqs, &x, k).filter(|t| alike || !matches!(t, Together::Never)) {
+                    let last = these[many - 1];
+                    out[last].text = Some(together(&t, &x, how(last)));
+                    done[from..from + many].fill(true);
+                }
+                break;
             }
         }
     }
-    // Equations that are left over must not say anything else.
-    if m[n..].iter().any(|r| r[n].abs() > 1e-9) {
-        return None;
-    }
-    Some((0..n).map(|i| m[i][n] / m[i][i]).collect())
 }
 
 /// What belongs behind each of these lines of a page, if anything does. Letters that have a value in one of them have it in all.
-pub fn answers(lines: &[String], comma: bool) -> Vec<Option<String>> {
-    let said: Vec<Option<Said>> = lines.iter().map(|l| said(l, comma)).collect();
-    let mut out = vec![None; lines.len()];
-    let mut known = Known::new();
+pub fn answers(lines: &[String], comma: bool) -> Vec<Answer> {
+    let said: Vec<Option<Said>> = read::page(lines, comma);
+    let mut out = vec![Answer::default(); lines.len()];
+    let mut known = Known::default();
+    // Decimals where somebody writes decimals.
+    let point = if comma { ',' } else { '.' };
+    let how = |n: usize| How { comma, decimal: lines[n].contains(point) };
     // `a = 5`, `b = 2a`: in whatever order they were written.
     let mut given = vec![false; lines.len()];
     for _ in 0..said.len() {
-        let before = known.len();
+        let before = known.v.len();
         for (n, s) in said.iter().enumerate().filter(|(n, _)| !given[*n]).collect::<Vec<_>>() {
             let Some(Said::Is(l, r)) = s else { continue };
+            calculus::begin();
             for (a, b) in [(l, r), (r, l)] {
+                let E::Var(x) = a else { continue };
                 let mut vars = BTreeSet::new();
                 b.vars(&mut vars);
-                if let E::Var(x) = a {
-                    let v = b.value(&known);
-                    if !given[n] && !vars.contains(x) && !known.contains_key(x) && v.is_finite() {
-                        known.insert(*x, v);
-                        given[n] = true;
-                        if !b.bare() {
-                            out[n] = Some(equals(*x, v, comma));
+                if given[n] || vars.contains(x) || known.has(*x) || b == &E::Var('i') {
+                    continue;
+                }
+                vars.retain(|c| !known.has(*c));
+                let s = of(b, &known).and_then(Sum::tidy);
+                let v = b.value(&known);
+                let twofold = s.as_ref().is_some_and(|s| s.has(&Atom::I) && s.plain()) && (vars.iter().eq([&'i']) || vars.is_empty() && known.s.values().any(|s| s.has(&Atom::I)));
+                if v.is_finite() || twofold {
+                    given[n] = true;
+                    if twofold {
+                        known.v.insert(*x, f64::NAN);
+                        let s = s.unwrap_or_default();
+                        let text = s.write(how(n));
+                        if !show::same(&format!("{}={text}", read::name(*x)), &lines[n]) {
+                            out[n].text = Some(format!("{} = {text}", read::name(*x)));
                         }
+                        known.s.insert(*x, s);
+                    } else {
+                        if !b.bare() {
+                            out[n].text = Some(show::equals(*x, v, s.as_ref().filter(|s| s.plain()), how(n)));
+                        }
+                        known.put(*x, v, s);
                     }
                 }
             }
         }
-        if known.len() == before {
+        if known.v.len() == before {
             break;
         }
     }
@@ -566,33 +331,58 @@ pub fn answers(lines: &[String], comma: bool) -> Vec<Option<String>> {
         l.vars(&mut v);
         r.vars(&mut v);
         let all = v.len();
-        v.retain(|c| all == 1 || !k.contains_key(c));
+        v.retain(|c| all == 1 || !k.has(*c));
         v.into_iter().collect::<Vec<char>>()
     };
+    // Two exercises with the same letter: what comes out of the one is nothing the other lines should know.
+    let mut once: BTreeMap<char, Option<f64>> = BTreeMap::new();
+    for (n, s) in said.iter().enumerate().filter(|(n, _)| !given[*n]) {
+        if let Some(Said::Is(l, r)) = s {
+            if let [x] = unknown(l, r, &known)[..] {
+                calculus::begin();
+                let v = solve::alone(l, r, x, &known, how(n)).1.map(|v| v.v);
+                let same = |o: &Option<f64>| matches!((o, v), (Some(a), Some(b)) if (a - b).abs() <= 1e-9 * a.abs().max(1.0));
+                once.entry(x).and_modify(|o| *o = if same(o) { *o } else { None }).or_insert(v);
+            }
+        }
+    }
+    let mut found: BTreeMap<char, String> = BTreeMap::new();
     // First what has one answer, for the equations with several unknowns may need it.
     for (n, s) in said.iter().enumerate().filter(|(n, _)| !given[*n]) {
         if let Some(Said::Is(l, r)) = s {
+            calculus::begin();
             match unknown(l, r, &known)[..] {
                 [] if l.bare() && r.bare() => {}
                 [] => {
                     let (a, b) = (l.value(&known), r.value(&known));
                     if a.is_finite() && b.is_finite() {
                         let same = (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0);
-                        out[n] = Some(if same { "✓".into() } else { format!("✗  {}", show(a, comma)) });
+                        let s = of(l, &known);
+                        out[n].text = Some(if same { "✓".into() } else { format!("✗  {}", show::show(a, s.as_ref().filter(|s| s.plain()), how(n), "")) });
                     }
                 }
                 [x] => {
-                    let (text, only) = alone(l, r, x, &known, comma);
-                    out[n] = text;
-                    if let Some(v) = only {
-                        known.entry(x).or_insert(v);
+                    let (text, only) = solve::alone(l, r, x, &known, how(n));
+                    // One with one answer is nothing new to a line that has several.
+                    let clear = once.get(&x).is_none_or(|o| o.zip(only.as_ref()).is_some_and(|(o, v)| (v.v - o).abs() <= 1e-9 * o.abs().max(1.0)));
+                    let known_now = known.has(x);
+                    match &text {
+                        Some(t) if !known_now && t.starts_with(&format!("{} ", read::name(x))) => {
+                            found.entry(x).or_insert(t.clone());
+                        }
+                        _ => {}
+                    }
+                    out[n].steps = text.as_ref().map_or(vec![], |t| steps::equation(l, r, &lines[n], x, &known, how(n), t));
+                    out[n].text = text;
+                    if let Some(v) = only.filter(|_| !known_now && clear) {
+                        known.put(x, v.v, v.s);
                     }
                 }
                 _ => {}
             }
         }
     }
-    let mut left: Vec<usize> = (0..said.len()).filter(|n| !given[*n] && out[*n].is_none()).collect();
+    let mut left: Vec<usize> = (0..said.len()).filter(|n| !given[*n] && out[*n].text.is_none()).collect();
     while let Some(first) = left.first().copied() {
         // All that hang together with the first of them.
         let (mut group, mut x) = (vec![first], BTreeSet::new());
@@ -607,24 +397,85 @@ pub fn answers(lines: &[String], comma: bool) -> Vec<Option<String>> {
         left.retain(|n| !group.contains(n));
         let x: Vec<char> = x.into_iter().collect();
         let eqs: Vec<(&E, &E)> = group.iter().filter_map(|n| if let Some(Said::Is(l, r)) = &said[*n] { Some((l, r)) } else { None }).collect();
-        if x.is_empty() || x.len() > 6 || eqs.len() < x.len() {
+        if eqs.is_empty() || x.is_empty() {
             continue;
         }
-        if let Some(v) = together(&eqs, &x, &known) {
-            let text: Vec<String> = x.iter().zip(&v).map(|(x, v)| equals(*x, *v, comma)).collect();
-            out[group.into_iter().max().unwrap_or(first)] = Some(text.join("; "));
-            known.extend(x.into_iter().zip(v));
+        for n in &group {
+            // `(a+b)² = a² + 2ab + b²` is always so.
+            if let Some(Said::Is(l, r)) = &said[*n] {
+                let same = |k: &Known| of(l, k)?.less(&of(r, k)?)?.tidy()?.fraction().map(|f| f.0.is_zero());
+                if same(&known) == Some(true) {
+                    out[*n].text = Some("✓".into());
+                }
+            }
         }
+        if x.len() > 6 || eqs.len() < x.len() {
+            continue;
+        }
+        if eqs.len() > x.len() {
+            // More than it takes. Unless it all fits together, these are several exercises, and lines next to each other belong together.
+            calculus::begin();
+            if !matches!(solve::together(&eqs, &x, &known), Some(Together::One(_))) {
+                let mut group = group.clone();
+                group.sort_unstable();
+                apart(&group, &said, &known, &how, &mut out);
+                continue;
+            }
+        }
+        let last = group.into_iter().max().unwrap_or(first);
+        calculus::begin();
+        let all = solve::together(&eqs, &x, &known);
+        let before = known.clone();
+        if let Some(Together::One(v)) = &all {
+            x.iter().zip(v).for_each(|(x, v)| known.put(*x, *v, show::guess(*v)));
+        }
+        // Curves that cross in several places are rather looked at.
+        let curves = eqs.iter().all(|e| e.0 == &E::Var('y'));
+        out[last].text = all.filter(|t| !curves || matches!(t, Together::One(_))).map(|t| together(&t, &x, how(last)));
+        out[last].steps = out[last].text.as_ref().map_or(vec![], |t| steps::system(&eqs, &x, &before, how(last), t));
     }
     for (n, s) in said.iter().enumerate() {
-        if let Some(Said::Asks(e)) = s {
-            let mut vars = BTreeSet::new();
-            e.vars(&mut vars);
-            // `5=` asks nothing.
-            if !e.bare() && vars.iter().all(|c| known.contains_key(c)) {
-                let v = e.value(&known);
-                out[n] = Some(if v.is_finite() { show(v, comma) } else { tr("Not defined").into() });
+        calculus::begin();
+        match s {
+            Some(Said::Asks(e, new)) => {
+                out[n].text = asked(e, &lines[n], *new, &known, how(n), (&said, &found));
+                calculus::begin();
+                out[n].steps = out[n].text.as_ref().map_or(vec![], |t| steps::asked(read::slope(&lines[n], comma).as_ref().unwrap_or(e), &lines[n], &known, how(n), t));
             }
+            Some(Said::Than(parts, signs)) => {
+                let mut x = BTreeSet::new();
+                parts.iter().for_each(|p| p.vars(&mut x));
+                let whole = x.len();
+                x.retain(|c| !known.has(*c));
+                let x: Vec<char> = x.into_iter().collect();
+                // `x < 5` says something, and asks nothing.
+                let said = parts.iter().all(|p| p.bare() || matches!(p, E::Var(_))) && whole == 1 && x.len() == 1;
+                if x.len() < 2 && !said {
+                    out[n].text = solve::than(parts, signs, x.first().copied(), &known, how(n));
+                    if let (Some(x), Some(t)) = (x.first(), &out[n].text) {
+                        out[n].steps = steps::than(parts, signs, &lines[n], *x, &known, how(n), t);
+                    }
+                }
+            }
+            Some(Said::Means(_, x, e)) => {
+                let mut v = BTreeSet::new();
+                e.vars(&mut v);
+                if v.iter().all(|c| c == x || known.has(*c)) && v.contains(x) {
+                    out[n].graph = graph::graph(e, *x, &known.without(*x));
+                }
+            }
+            Some(Said::Is(l, r)) if out[n].text.is_none() && !given[n] => {
+                let ((E::Var('y'), e) | (e, E::Var('y'))) = (l, r) else { continue };
+                let mut v = BTreeSet::new();
+                e.vars(&mut v);
+                v.retain(|c| !known.has(*c));
+                if let (Some(x), 1, false) = (v.first().copied(), v.len(), known.has('y')) {
+                    if x != 'y' {
+                        out[n].graph = graph::graph(e, x, &known);
+                    }
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -633,35 +484,73 @@ pub fn answers(lines: &[String], comma: bool) -> Vec<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn what_was_read_can_be_typed_too() {
+        let _g = crate::i18n::alone();
+        crate::i18n::set_language("en");
+        for (read, typed) in [
+            ("(1)/(2)+(3)/(4)=", "1/2+3/4="),
+            ("x^(2)-5x+6=0", "x²−5x+6=0"),
+            ("(x+1)/(2)=3", "(x+1)/2=3"),
+            ("(1)/(2x)=4", "1/(2x)=4"),
+            ("2(3)/(4)=", "2(3)/4="),
+            ("1&(1)/(2)+1=", "1 1/2+1="),
+            ("√(16)+2^(3)=", "√16+2³="),
+            ("√(x+1)=3", "√(x+1)=3"),
+            ("√((9)/(4))=", "√(9/4)="),
+            ("2^(10)=", "2¹⁰="),
+            ("2^(-1)=", "2⁻¹="),
+            ("2^(0.5)=", "2^(0.5)="),
+            ("x_(1)=3", "x₁=3"),
+            ("sin(30°)=", "sin(30°)="),
+            ("(1)/(2)(4)=", "1/(2)(4)="),
+        ] {
+            assert_eq!(written(read), typed);
+            let ask = |s: &str| answers(&[s.to_string()], false).remove(0).text;
+            assert!(ask(read).is_some() || read.contains('_'), "{read}");
+            assert_eq!(ask(read), ask(typed), "{read}");
+        }
+        assert_eq!(written("(1"), "(1");
+    }
     fn english() -> std::sync::MutexGuard<'static, ()> {
         let g = crate::i18n::alone();
         crate::i18n::set_language("en");
         g
     }
-    fn one(s: &str) -> String {
-        answers(&[s.to_string()], false).remove(0).unwrap_or_default()
-    }
     fn page(l: &[&str]) -> Vec<String> {
-        answers(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>(), false).into_iter().map(|a| a.unwrap_or_default()).collect()
+        answers(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>(), false).into_iter().map(|a| a.text.unwrap_or_default()).collect()
+    }
+    fn one(s: &str) -> String {
+        page(&[s]).remove(0)
+    }
+    /// All of them at once, so that one run shows everything that is wrong.
+    fn check(all: &[(&str, &str)]) {
+        let _g = english();
+        let wrong: Vec<String> = all.iter().map(|(s, a)| (s, a, one(s))).filter(|(_, a, is)| *a != is).map(|(s, a, is)| format!("{s}\n    is     {is}\n    not    {a}")).collect();
+        assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), all.len(), wrong.join("\n"));
     }
     #[test]
     fn sums() {
-        let _g = english();
-        for (s, a) in [
+        check(&[
             ("1+2=", "3"),
             ("12×34=", "408"),
-            ("7-10=", "-3"),
+            ("7-10=", "−3"),
             ("2+3*4=", "14"),
             ("(2+3)4=", "20"),
             ("7÷2=", "3.5"),
             ("(1)/(2)+(1)/(3)=", "5/6 ≈ 0.833333"),
             ("0.1+0.2=", "0.3"),
             ("2^(10)=", "1024"),
-            ("-3^2=", "-9"),
+            ("-3^2=", "−9"),
             ("sqrt(2)=", "≈ 1.41421"),
             ("√(16)+1=", "5"),
             ("5!=", "120"),
+            ("20!=", "2432902008176640000"),
             ("15%*80=", "12"),
+            ("15% of 80=", "12"),
+            ("80+15%=", "92"),
+            ("50-20%=", "40"),
+            ("5%+3%=", "0.08"),
             ("2π=", "≈ 6.28319"),
             ("sin(π)=", "0"),
             ("sin30°=", "0.5"),
@@ -670,11 +559,15 @@ mod tests {
             ("log1000=", "3"),
             ("ln(e)=", "1"),
             ("1+2=2+2=", "4"),
-            ("2*10^20=", "2 · 10²⁰"),
+            ("2*10^20=", "200000000000000000000"),
+            ("2*10^30=", "2 · 10³⁰"),
             ("1,000+1=", "1001"),
             ("1/0=", "Not defined"),
             ("sqrt(-1)=", "Not defined"),
             ("200!=", "Not defined"),
+            ("10 000+1=", "10001"),
+            ("1 1/2=", "1.5"),
+            ("2 1/2 + 1 1/4 =", "3.75"),
             // Nothing to say.
             ("5=", ""),
             ("=", ""),
@@ -683,46 +576,228 @@ mod tests {
             ("(1+2=", ""),
             ("1+2", ""),
             ("===", ""),
-        ] {
-            assert_eq!(one(s), a, "{s}");
-        }
-        assert_eq!(answers(&["1,5+1=".into()], true)[0].as_deref(), Some("2,5"));
+            ("2 3=", ""),
+        ]);
+        assert_eq!(answers(&["1,5+1=".into()], true)[0].text.as_deref(), Some("2,5"));
+        assert_eq!(answers(&["max(1,5; 2, 3)=".into()], true)[0].text.as_deref(), Some("3"));
+    }
+    #[test]
+    fn roots_and_angles_stay_exact() {
+        check(&[
+            ("sqrt(8)=", "2√2 ≈ 2.82843"),
+            ("√(2)+√(8)=", "3√2 ≈ 4.24264"),
+            ("√2·√3=", "√6 ≈ 2.44949"),
+            ("√(1/2)=", "√2/2 ≈ 0.707107"),
+            ("1/(1+√2)=", "−1 + √2 ≈ 0.414214"),
+            ("(1+√5)^2=", "6 + 2√5 ≈ 10.4721"),
+            ("sin(60°)=", "√3/2 ≈ 0.866025"),
+            ("cos(π/4)=", "√2/2 ≈ 0.707107"),
+            ("tan(30°)=", "√3/3 ≈ 0.57735"),
+            ("asin(1/2)=", "π/6 ≈ 0.523599"),
+            ("sin⁻¹(1)=", "π/2 ≈ 1.5708"),
+            ("∛27=", "3"),
+            ("∛16=", "2∛2 ≈ 2.51984"),
+            ("root(4;81)=", "3"),
+            ("(-8)^(1/3)=", "−2"),
+            ("π·3^2=", "9π ≈ 28.2743"),
+            ("|3-7|=", "4"),
+            ("|−2|·|5|=", "10"),
+            ("log₂8=", "3"),
+            ("log_2(1/8)=", "−3"),
+            ("log2(10)=", "≈ 3.32193"),
+            ("e^2=", "≈ 7.38906"),
+        ]);
+    }
+    #[test]
+    fn more_than_the_four_signs() {
+        check(&[
+            ("17 mod 5=", "2"),
+            ("gcd(12, 18)=", "6"),
+            ("lcm(4,6)=", "12"),
+            ("max(3, 9, 4)=", "9"),
+            ("mean(2, 4, 9)=", "5"),
+            ("median(5, 1, 9, 3)=", "4"),
+            ("5C2=", "10"),
+            ("5P2=", "20"),
+            ("ncr(49; 6)=", "13983816"),
+            ("floor(2.7)+ceil(2.1)=", "5"),
+            ("sinh(0)=", "0"),
+            ("sec(60°)=", "2"),
+            ("cot(45°)=", "1"),
+            ("sum(1, 2, 3)=", "6"),
+            ("(2+3i)(1-i)=", "5 + i"),
+            ("i^2=", "−1"),
+            ("1/(1+i)=", "(1 − i)/2"),
+            ("sqrt(-4)+i=", "3i"),
+        ]);
+    }
+    #[test]
+    fn slopes_areas_and_long_sums() {
+        check(&[
+            ("d/dx x^3=", "3x²"),
+            ("(d)/(dx)(x^(2)+3x)=", "2x + 3"),
+            ("d/dx sin(x)·x^2=", "x²·cos(x) + 2x·sin(x)"),
+            ("d/dx e^(2x)=", "2e^(2x)"),
+            ("d/dx ln(x)=", "1/x"),
+            ("d^2/dx^2 x^4=", "12x²"),
+            ("d/dx sqrt(x)=", "1/(2√x)"),
+            ("d/dx (x+1)^10=", "10(x + 1)⁹"),
+            ("d/dx 1/x=", "−1/x²"),
+            ("d/dt 5t^2=", "10t"),
+            ("∫ x^2 dx=", "x³/3 + C"),
+            ("∫ 2x+3 dx=", "x² + 3x + C"),
+            ("∫ cos(x) dx=", "sin(x) + C"),
+            ("∫ 1/x dx=", "ln|x| + C"),
+            ("∫(dx)/(x)=", "ln|x| + C"),
+            ("∫ x·e^x dx=", "x·e^x − e^x + C"),
+            ("∫_0^1 x^2 dx=", "1/3 ≈ 0.333333"),
+            ("∫_(0)^(π)sin(x)dx=", "2"),
+            ("∫_(-∞)^∞ e^(-x²) dx=", "√π ≈ 1.77245"),
+            ("∫_1^∞ 1/x dx=", "Not defined"),
+            ("Σ_(k=1)^(10) k^2=", "385"),
+            ("Σ_(k=1)^n k=", "n(n + 1)/2"),
+            ("Σ_(n=1)^∞ 1/n²=", "π²/6 ≈ 1.64493"),
+            ("Π_(k=1)^5 k=", "120"),
+            ("lim x→0 sin(x)/x=", "1"),
+            ("lim_(x→∞) (1+1/x)^x=", "e ≈ 2.71828"),
+            ("lim_(x→∞) x^2=", "∞"),
+            ("lim_(x→0) 1/x=", "Not defined"),
+        ]);
+    }
+    #[test]
+    fn letters_are_put_together() {
+        check(&[
+            ("2x+3x=", "5x"),
+            ("(x+2)(x-3)=", "x² − x − 6"),
+            ("(a+b)^2=", "a² + 2ab + b²"),
+            ("x^2-5x+6=", "(x − 2)(x − 3)"),
+            ("x^2-9=", "(x + 3)(x − 3)"),
+            ("a^2-b^2=", "(a + b)(a − b)"),
+            ("2x^2+4x=", "2x(x + 2)"),
+            ("6x^2-x-1=", "(3x + 1)(2x − 1)"),
+            ("(x^2-1)/(x-1)=", "x + 1"),
+            ("1/x+1/y=", "(x + y)/(xy)"),
+            ("x^3·x^2=", "x⁵"),
+            ("sin(x)^2+cos(x)^2=", "1"),
+            ("sqrt(x^2)=", "|x|"),
+            ("x^2+1=", ""),
+            ("x=", ""),
+            ("abc=", ""),
+            ("Summe=", ""),
+            ("Total price=", ""),
+            ("2 apples + 3 apples=", ""),
+        ]);
     }
     #[test]
     fn equations() {
-        let _g = english();
-        for (s, a) in [
+        check(&[
             ("2x+3=7", "x = 2"),
             ("3=x-4", "x = 7"),
             ("3x=1", "x = 1/3 ≈ 0.333333"),
             ("x^2=9", "x = ±3"),
-            ("x²=2", "x ≈ ±1.41421"),
+            ("x²=2", "x = ±√2 ≈ ±1.41421"),
             ("x^2-5x+6=0", "x = 2; x = 3"),
             ("x^2-4x+4=0", "x = 2"),
-            ("x^2+1=0", "No real solution"),
+            ("x^2-x-1=0", "x = (1 ± √5)/2 ≈ −0.618034; 1.61803"),
+            ("x^2-2x-1=0", "x = 1 ± √2 ≈ −0.414214; 2.41421"),
+            ("x^2+1=0", "No real solution; x = ±i"),
+            ("x^2+2x+5=0", "No real solution; x = −1 ± 2i"),
             ("x+1=x", "No solution"),
             ("2(x+1)=2x+2", "True for every number"),
             ("x^3-6x^2+11x-6=0", "x = 1; x = 2; x = 3"),
+            ("x^3=2", "x ≈ 1.25992"),
             ("(x-1)^3=0", "x = 1"),
             ("6/x=3", "x = 2"),
+            ("1/x+1/(x+1)=1", "x = (1 ± √5)/2 ≈ −0.618034; 1.61803"),
+            ("(x^2-1)/(x-1)=2", "No solution"),
             ("sqrt(x)=5", "x = 25"),
             ("2^x=8", "x = 3"),
+            ("e^x=5", "x ≈ 1.60944"),
+            ("ln(x)=2", "x ≈ 7.38906"),
+            ("|x-2|=5", "x = −3; x = 7"),
             ("(x)/(2)+1=4", "x = 6"),
             ("x=2+3", "x = 5"),
             ("x=5", ""),
+            ("sin(x)=2", "No solution"),
             ("1+2=3", "✓"),
             ("1+2=4", "✗  3"),
+            ("√8=2√2", "✓"),
+            ("(a+b)^2=a^2+2ab+b^2", "✓"),
             ("3=3", ""),
             ("F=ma", ""),
+        ]);
+        let _g = english();
+        assert!(one("sin(x)=0").contains("x = 0") && one("sin(x)=0").ends_with('…') && one("sin(x)=0").contains("x = π ≈"), "{}", one("sin(x)=0"));
+        assert!(one("sin(x)=1").contains("π/2"), "{}", one("sin(x)=1"));
+    }
+    #[test]
+    fn more_or_less() {
+        check(&[
+            ("2x+3<7", "x < 2"),
+            ("2x+3 ≥ 7", "x ≥ 2"),
+            ("-x<3", "x > −3"),
+            ("x^2<9", "−3 < x < 3"),
+            ("x^2>=9", "x ≤ −3; x ≥ 3"),
+            ("x^2<2", "−√2 < x < √2"),
+            ("x^2+1>0", "True for every number"),
+            ("x^2<0", "No solution"),
+            ("(x-1)^2>0", "x ≠ 1"),
+            ("(x-1)^2<=0", "x = 1"),
+            ("1<2x+3<=7", "−1 < x ≤ 2"),
+            ("1/x>2", "0 < x < 0.5"),
+            ("sqrt(x)<2", "0 ≤ x < 4"),
+            ("|x-1|<3", "−2 < x < 4"),
+            ("3<5", "✓"),
+            ("2^3>9", "✗"),
+            ("x<5", ""),
+            ("0<x<5", ""),
+        ]);
+    }
+    #[test]
+    fn exercises_on_one_page_stay_apart() {
+        let _g = english();
+        let page =
+            |v: &[&str]| answers(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>(), false).into_iter().map(|a| a.graph.map_or(a.text.unwrap_or_default(), |_| "graph".into())).collect::<Vec<_>>();
+        // What x is in the one is nothing to the other.
+        assert_eq!(page(&["2x+3=11", "3x=9", "y=x+1"]), ["x = 4", "x = 3", "graph"]);
+        assert_eq!(page(&["2x+3=11", "y=x+1"]), ["x = 4", "y = 5"]);
+        assert_eq!(page(&["y=x^2-4", "x+y=10", "x-y=4"]), ["graph", "", "x = 7; y = 3"]);
+        assert_eq!(page(&["y=x^2-4", "x^2-5x+6=0", "(x^3)'=", "2x+3<9"]), ["graph", "x = 2; x = 3", "3x²", "x < 3"]);
+        // Three lines about the same two letters, if they fit together, and if they do not.
+        assert_eq!(page(&["y=x^2-4", "y=2sin(x)"]), ["graph", "graph"]);
+        assert_eq!(page(&["y=2x+1", "y=x+3"]), ["", "x = 2; y = 5"]);
+        assert_eq!(page(&["x+y=3", "x-y=1", "2x+y=5"]), ["", "", "x = 2; y = 1"]);
+        assert_eq!(page(&["x+y=3", "x-y=1", "2x+y=9"]), ["", "x = 2; y = 1", ""]);
+        assert_eq!(page(&["x+y=3", "x+y=4"]), ["", "No solution"]);
+        assert_eq!(page(&["a^2+b^2=c^2", "a=3", "b=4", "c="]), ["c = ±5", "", "", "c = ±5"]);
+    }
+    #[test]
+    fn the_same_can_be_typed_in_many_ways() {
+        let _g = english();
+        for (q, a) in [
+            ("(x³ + 2x)' =", "3x² + 2"),
+            ("(sin x)'=", "cos(x)"),
+            ("(x^4)''=", "12x²"),
+            ("sum(k, k=1, 100)=", "5050"),
+            ("sum(k², k, 1, 5)=", "55"),
+            ("sum_(k=1)^(100) k=", "5050"),
+            ("sum(1,2,3)=", "6"),
+            ("prod(k, k, 1, 5)=", "120"),
+            ("int(x^2, x=0, 2)=", "8/3 ≈ 2.66667"),
+            ("int_0^2 x^2 dx=", "8/3 ≈ 2.66667"),
+            ("3 choose 2=", "3"),
+            ("det(1,2; 3,4)=", "−2"),
+            ("det(2,0,1, 1,3,2, 1,1,4)=", "18"),
+            ("20% von 50=", "10"),
         ] {
-            assert_eq!(one(s), a, "{s}");
+            assert_eq!(answers(&[q.to_string()], false)[0].text.as_deref(), Some(a), "{q}");
         }
-        assert!(one("sin(x)=0").contains("x = 0") && one("sin(x)=0").ends_with('…'));
     }
     #[test]
     fn letters_have_their_value_all_over_the_page() {
+        let _g = english();
         assert_eq!(page(&["m=2", "a=9.5", "F=ma"]), ["", "", "F = 19"]);
-        assert_eq!(page(&["A=πr^2", "r=2"]), ["A ≈ 12.5664", ""]);
+        assert_eq!(page(&["A=πr^2", "r=2"]), ["A = 4π ≈ 12.5664", ""]);
         assert_eq!(page(&["a+b=", "a=5", "b=2a"]), ["15", "", "b = 10"]);
         // An unknown of a formula that is somewhere in the middle of it.
         assert_eq!(page(&["F=10", "m=4", "F=ma"]), ["", "", "a = 2.5"]);
@@ -732,11 +807,54 @@ mod tests {
         assert_eq!(page(&["x+y=5", "x-y=1"]), ["", "x = 3; y = 2"]);
         assert_eq!(page(&["2x=4", "x+y=5", "xy="]), ["x = 2", "y = 3", "6"]);
         assert_eq!(page(&["x+y=5"]), [""]);
-        assert_eq!(page(&["x+y=5", "x+y=6"]), ["", ""]);
+        assert_eq!(page(&["x+y=5", "x+y=6"]), ["", "No solution"]);
         assert_eq!(page(&["x+y+z=6", "x-y=-1", "2z=x+5"]), ["", "", "x = 1; y = 2; z = 3"]);
+        // A letter with an index is one of its own, and so are those of the Greeks.
+        assert_eq!(page(&["v_0=3", "v_1=2v_0", "v_0+v_1="]), ["", "v₁ = 6", "9"]);
+        assert_eq!(page(&["α=30°", "sin(α)="]), ["α = π/6 ≈ 0.523599", "0.5"]);
+        assert_eq!(page(&["z=2+3i", "z^2="]), ["", "−5 + 12i"]);
+        assert_eq!(page(&["a=5", "x<a+1", "2x<a"]), ["", "x < 6", "x < 2.5"]);
+        // Curved ones, too.
+        assert_eq!(page(&["x^2+y^2=25", "x+y=7"]), ["", "x = 3, y = 4; x = 4, y = 3"]);
+        assert_eq!(page(&["xy=6", "x+y=5"]), ["", "x = 2, y = 3; x = 3, y = 2"]);
+    }
+    #[test]
+    fn functions_and_formulas_can_be_asked() {
+        let _g = english();
+        assert_eq!(page(&["f(x)=x^2+1", "f(3)=", "f'(x)=", "f'(2)=", "f(x)=5"]), ["", "10", "2x", "4", "x = ±2"]);
+        assert_eq!(page(&["g(x)=f(x)+1", "f(x)=2x", "g(4)="]), ["", "", "9"]);
+        assert_eq!(page(&["F=ma", "a="]), ["", "a = F/m"]);
+        assert_eq!(page(&["E=mc^2", "c="]), ["", "c = ±√(E/m)"]);
+        assert_eq!(page(&["1/f=1/a+1/b", "a="]), ["", "a = bf/(b − f)"]);
+        assert_eq!(page(&["y=e^(2x)", "x="]), ["", "x = ln(y)/2"]);
+    }
+    #[test]
+    fn a_formula_has_a_curve() {
+        let _g = english();
+        let of = |l: &[&str]| answers(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>(), false).into_iter().map(|a| a.graph).collect::<Vec<_>>();
+        let g = of(&["y=x^2-4"]).remove(0).unwrap();
+        assert!(g.x == (-3.0, 3.0) && g.y.0 < -4.0 && g.y.0 > -6.0 && g.y.1 > 1.0, "{g:?}");
+        assert!(g.lines.len() == 1 && g.marks.len() == 3 && g.lines[0].len() < 80);
+        // Two halves, and nothing between them.
+        let g = of(&["y=1/x"]).remove(0).unwrap();
+        assert_eq!(g.lines.len(), 2, "{g:?}");
+        let g = of(&["f(x)=sqrt(x)"]).remove(0).unwrap();
+        assert!(g.lines.len() == 1 && (g.lines[0][0].0 - 0.5).abs() < 0.01, "{g:?}");
+        assert!(of(&["y=tan(x)"])[0].as_ref().unwrap().lines.len() > 2);
+        for s in ["y=sin(x)", "y=e^x", "y=ln(x)", "y=x^3-3x", "y=|x|", "y=5", "y=floor(x)", "y=100x", "y=x^2+1000", "y=0.001x"] {
+            let g = of(&[s]).remove(0);
+            assert_eq!(g.is_some(), s != "y=5", "{s}");
+            for l in g.iter().flat_map(|g| &g.lines) {
+                assert!(l.len() > 1 && l.iter().all(|p| (-0.001..=1.001).contains(&p.0) && (-0.001..=1.001).contains(&p.1)), "{s}: {l:?}");
+            }
+        }
+        // As one of two equations it is no curve, and neither with two unknowns.
+        assert!(of(&["y=2x+1", "x+y=7"]).iter().all(|g| g.is_none()));
+        assert!(of(&["y=ax"])[0].is_none() && of(&["y=ax", "a=2"])[0].is_some());
     }
     #[test]
     fn nonsense_is_no_trouble() {
+        let _g = english();
         for s in [
             "(".repeat(5000) + "=",
             "2^".repeat(180) + "2=",
@@ -747,9 +865,26 @@ mod tests {
             "x^x^x=2".into(),
             "1/x=0".into(),
             "tan(x)=x^9".into(),
+            "|".repeat(300) + "=",
+            "∫".repeat(100) + "x dx=",
+            "Σ_(k=1)^9".repeat(20) + "k=",
+            "(a+b+c+d+e+f+g+h)^12=".into(),
+            "((x+1)^12)^12=".into(),
+            "d/dx".repeat(60) + "x=",
+            "(1+x)^(1+x)^(1+x)<3".into(),
+            "Σ_(k=1)^(10^9) k=".into(),
+            "100000000000000000000000000000000000000000/3=".into(),
+            "f(x)=f(x)+1".into(),
+            "_".into(),
+            "x_=".into(),
+            "log_=".into(),
+            "d/d".into(),
+            "∫_^dx=".into(),
         ] {
             let _ = one(&s);
         }
+        page(&["f(x)=g(x)", "g(x)=f(x)", "f(2)="]);
+        page(&["f(x)=x^2+x", "g(x)=f(f(f(f(x))))", "h(x)=g(g(g(x)))", "h(x)=", "h'(2)="]);
         assert!(makes_sense("2x+1=") && !makes_sense("2x+") && !makes_sense("+=+"));
     }
 }

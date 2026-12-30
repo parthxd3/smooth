@@ -3,6 +3,43 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.11.0
+
+### New
+
+- The whiteboard learns your handwriting. If a line was misread, choose it or its answer, press the pencil and type what it says. The answer is
+  worked out again, and from then on signs written like that are read better, on every page. What it learns stays on your computer.
+- Show the steps: choose an answer, and one click writes down how to get there, line by line. For sums, equations, several equations at
+  once, inequalities, derivatives and areas.
+- The whiteboard solves much more: equations of any degree and with `sin`, `eˣ` or fractions, several equations with several unknowns, and
+  inequalities. It multiplies out, takes apart and shortens, finds derivatives, integrals, limits and long sums, and reckons with complex
+  numbers, determinants, `sin 60°`, `log₂8`, `5!` and units such as `10 km in miles =`. √8 stays 2√2, and the number stands next to it.
+- `y = x² − 4` becomes a graph, with its zeros and turning points.
+- The whiteboard reads more handwriting: letters, Greek ones too, `∫`, `Σ`, `lim`, `<`, `≤`, `±`, `°`, indices and the names of functions.
+- Turn handwriting into text: choose it, and one click makes typed text of it. Words need the handwriting of Windows for your language.
+- New tools on the whiteboard: triangle, diamond, sticky notes, and a laser pointer that leaves nothing behind. Lines can be dashed, dotted
+  or glowing, and there is paper with axes and with music lines.
+- What is chosen on the whiteboard can be made larger or smaller at its corners, put in front or behind, cut, copied and pasted.
+- Twenty-nine more effects for the lights, 40 in all. Northern lights, waves, a lava lamp, a thunderstorm with lightning, raindrops, a galaxy,
+  fireflies, candles, falling snow, shooting stars, fireworks, a scanner, plasma, a kaleidoscope, a neon sign, digital rain, radar, marching
+  lights and bouncing balls.
+- Lights that feel the music: an equaliser along the strip, a ring of light on every beat, the colours of the album cover, a level meter and a
+  dance floor.
+- Lights that react to you and the world: a ring for every key you press, a heartbeat that quickens with the processor, daylight that follows
+  the sun where you live, the weather outside, and a clock.
+- The effects are in five groups under Settings → Lights, and each one shows there what it does while you look.
+- One picture can run across all devices, from the case to the keyboard and the mouse.
+- Eight more ready-made looks: polar night, big city, candy, concert, candlelight, theatre, winter and old computer.
+
+### Better
+
+- Handwriting is read with more sense: a sum that would be wrong, such as `4 − 7 = 8`, is less likely to be what you meant than one that looks alike.
+- The first sum on a page that has just been opened is answered too, also if it is written right away.
+- Moving a full whiteboard is much lighter: what is already painted slides, and only the edge that comes into view is painted.
+- “Like the screen” blends from colour to colour instead of showing twelve blocks.
+- A device with a look of its own now also has a speed of its own.
+- No effect flashes the lights faster than three times a second, whatever the speed.
+
 ## 0.10.0
 
 ### New

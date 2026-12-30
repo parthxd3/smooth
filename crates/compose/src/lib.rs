@@ -10,5 +10,5 @@ pub mod thumbs;
 
 pub use gfx::{Gfx, Layer, Pane};
 pub use glass::{Backdrop, Glass, GlassStyle, Shape};
-pub use painter::{Align, Bitmap, Grid, Painter, TextStyle};
+pub use painter::{Align, Bitmap, Dash, Grid, Painter, TextStyle};
 pub use thumbs::Thumbs;

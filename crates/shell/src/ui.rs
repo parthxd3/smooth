@@ -3,6 +3,7 @@
 use crate::state::*;
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
+use smooth_core::light::Look;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
@@ -163,6 +164,30 @@ impl PartialEq for Drawn {
     }
 }
 
+/// Lamps in a row that show what an effect does. They are painted as they look at one moment, and move as long as
+/// somebody can see them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LampRow {
+    pub r: Rect,
+    pub n: usize,
+    pub radius: f32,
+    pub look: Look,
+}
+impl LampRow {
+    pub fn dots(&self) -> impl Iterator<Item = (f32, f32, f32)> + '_ {
+        smooth_core::light::row(self.n).into_iter().map(|at| (self.r.x + at * self.r.w, self.r.cy(), self.radius))
+    }
+    pub fn colours(&self, st: &State, time: f64) -> Vec<Color> {
+        let feel = smooth_core::light::Feel::sample(&self.look, time, &st.outside());
+        let at = smooth_core::light::row(self.n);
+        at.into_iter()
+            .enumerate()
+            .map(|(n, at)| smooth_core::light::colour(&self.look, &feel, n as u32, at))
+            .map(|[r, g, b]| Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 })
+            .collect()
+    }
+}
+
 /// Everything a view declares besides what it paints.
 #[derive(Default, Clone)]
 pub struct Out {
@@ -175,6 +200,7 @@ pub struct Out {
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
+    pub lamps: Vec<LampRow>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
@@ -232,6 +258,15 @@ impl<'a, 'p> Ui<'a, 'p> {
         self.p.fill(r, 16.0, self.c.card);
     }
     /// Make an area clickable.
+    pub fn lamps(&mut self, r: Rect, n: usize, radius: f32, look: Look) {
+        let row = LampRow { r, n, radius, look };
+        // A moment at which every effect has something to show.
+        for ((x, y, q), c) in row.dots().zip(row.colours(self.st, 9.62)) {
+            self.p.circle(x, y, q + 1.0, self.c.track);
+            self.p.circle(x, y, q, c);
+        }
+        self.out.lamps.push(row);
+    }
     pub fn spot(&mut self, r: Rect, label: &str, glow: f32, act: Act) -> &mut Spot {
         self.out.spots.push(Spot {
             r,

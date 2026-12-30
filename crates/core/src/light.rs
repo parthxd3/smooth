@@ -1,6 +1,10 @@
 //! The lights of the computer: what colour each of them has at a moment, and the words the hardware understands.
 //! The formats were learned from the documentation of OpenRGB and its drivers (GPL-2.0-or-later) and from Razer's own.
+use crate::feeds::Sky;
 use serde::{Deserialize, Serialize};
+
+mod paint;
+pub use paint::colour;
 
 pub type Rgb = [u8; 3];
 
@@ -16,44 +20,204 @@ pub enum Effect {
     Wave,
     /// From one colour to the other and back, moving along.
     Gradient,
-    Comet,
-    Twinkle,
+    /// Waves of all colours that run through each other.
+    Plasma,
+    /// Colours that are mirrored again and again.
+    Kaleidoscope,
+    /// Tubes of light, one of which does not always want to.
+    Neon,
+    Aurora,
+    Ocean,
+    Lava,
     Fire,
+    /// Rain at night, and lightning.
+    Storm,
+    /// Drops that leave rings.
+    Rain,
+    Galaxy,
+    Twinkle,
+    Fireflies,
+    Candles,
+    Snow,
+    Comet,
+    Meteors,
+    Scanner,
+    Fireworks,
+    /// Signs that run down a dark screen.
+    Digits,
+    /// A beam that finds something now and then.
+    Radar,
+    /// Bulbs that run one after the other, as round the sign of a theatre.
+    Marching,
+    /// Balls that jump lower every time.
+    Balls,
     /// With the sound of the player.
     Music,
+    /// Low notes on one side, high ones on the other.
+    Spectrum,
+    /// A ring of light for every beat.
+    Shock,
+    /// The colours of the cover.
+    Album,
+    /// The louder, the longer.
+    Level,
+    /// Tiles that get new colours on every beat.
+    Dance,
     /// Green while the processor rests, red when it is busy.
     Load,
+    /// Beats faster the busier the processor is.
+    Heartbeat,
     /// What is on the screen.
     Screen,
+    /// A ring of light for every key.
+    Typing,
+    /// The sky at this time of the day.
+    Daylight,
+    /// The sky outside.
+    Weather,
+    /// The hour and the minute, on a dial laid out along the lamps.
+    Clock,
+}
+/// Effects that belong together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Colours,
+    Nature,
+    Motion,
+    Music,
+    /// They show what goes on in the computer and around it.
+    Live,
+}
+impl Family {
+    pub const ALL: [Family; 5] = [Family::Colours, Family::Nature, Family::Motion, Family::Music, Family::Live];
+    pub fn effects(self) -> &'static [Effect] {
+        use Effect::*;
+        match self {
+            Family::Colours => &[Static, Breathing, Cycle, Wave, Gradient, Plasma, Kaleidoscope, Neon],
+            Family::Nature => &[Aurora, Ocean, Lava, Fire, Storm, Rain, Galaxy, Twinkle, Fireflies, Candles, Snow],
+            Family::Motion => &[Comet, Meteors, Scanner, Fireworks, Digits, Radar, Marching, Balls],
+            Family::Music => &[Music, Spectrum, Shock, Album, Level, Dance],
+            Family::Live => &[Load, Heartbeat, Screen, Typing, Daylight, Weather, Clock],
+        }
+    }
 }
 impl Effect {
-    pub const ALL: [Effect; 11] =
-        [Effect::Static, Effect::Breathing, Effect::Cycle, Effect::Wave, Effect::Gradient, Effect::Comet, Effect::Twinkle, Effect::Fire, Effect::Music, Effect::Load, Effect::Screen];
+    pub const ALL: [Effect; 40] = {
+        use Effect::*;
+        [
+            Static,
+            Breathing,
+            Cycle,
+            Wave,
+            Gradient,
+            Plasma,
+            Kaleidoscope,
+            Neon,
+            Aurora,
+            Ocean,
+            Lava,
+            Fire,
+            Storm,
+            Rain,
+            Galaxy,
+            Twinkle,
+            Fireflies,
+            Candles,
+            Snow,
+            Comet,
+            Meteors,
+            Scanner,
+            Fireworks,
+            Digits,
+            Radar,
+            Marching,
+            Balls,
+            Music,
+            Spectrum,
+            Shock,
+            Album,
+            Level,
+            Dance,
+            Load,
+            Heartbeat,
+            Screen,
+            Typing,
+            Daylight,
+            Weather,
+            Clock,
+        ]
+    };
+    pub fn family(self) -> Family {
+        Family::ALL.into_iter().find(|f| f.effects().contains(&self)).unwrap_or(Family::Colours)
+    }
     /// Does it change by itself?
     pub fn moves(self) -> bool {
         self != Effect::Static
     }
     /// Which of the two colours it uses.
     pub fn colours(self) -> usize {
+        use Effect::*;
         match self {
-            Effect::Static | Effect::Breathing => 1,
-            Effect::Gradient | Effect::Comet | Effect::Twinkle | Effect::Music => 2,
-            Effect::Cycle | Effect::Wave | Effect::Fire | Effect::Load | Effect::Screen => 0,
+            Static | Breathing | Heartbeat => 1,
+            Gradient | Aurora | Ocean | Lava | Rain | Galaxy | Twinkle | Fireflies | Comet | Meteors | Scanner | Music | Spectrum | Shock | Typing | Neon | Candles | Snow | Digits | Radar
+            | Marching | Balls | Level | Clock => 2,
+            Cycle | Wave | Plasma | Fire | Storm | Fireworks | Album | Load | Screen | Daylight | Weather | Kaleidoscope | Dance => 0,
         }
     }
+    /// The colours one expects of it, where others take those of the desktop.
+    pub fn natural(self) -> Option<[Rgb; 2]> {
+        Some(match self {
+            Effect::Aurora => [[0, 255, 110], [130, 40, 255]],
+            Effect::Ocean => [[0, 185, 215], [0, 22, 120]],
+            Effect::Lava => [[255, 80, 0], [170, 0, 30]],
+            Effect::Rain => [[0, 130, 255], [0, 255, 200]],
+            Effect::Galaxy => [[150, 40, 255], [0, 50, 210]],
+            Effect::Fireflies => [[190, 255, 30], [0, 50, 70]],
+            Effect::Meteors => [[205, 228, 255], [40, 70, 255]],
+            Effect::Scanner => [[255, 0, 0], [120, 0, 0]],
+            Effect::Spectrum => [[255, 0, 95], [0, 170, 255]],
+            Effect::Heartbeat => [[255, 0, 45], [255, 0, 45]],
+            Effect::Typing => [[0, 190, 255], [255, 30, 90]],
+            Effect::Neon => [[255, 0, 140], [0, 200, 255]],
+            Effect::Candles => [[255, 150, 30], [255, 45, 0]],
+            Effect::Snow => [[225, 238, 255], [20, 60, 170]],
+            Effect::Digits => [[0, 255, 70], [0, 90, 20]],
+            Effect::Radar => [[0, 255, 90], [255, 60, 0]],
+            Effect::Marching => [[255, 170, 40], [255, 40, 0]],
+            Effect::Level => [[0, 255, 80], [255, 0, 30]],
+            Effect::Clock => [[255, 120, 0], [0, 150, 255]],
+            _ => return None,
+        })
+    }
     pub fn has_speed(self) -> bool {
-        !matches!(self, Effect::Static | Effect::Music | Effect::Load | Effect::Screen)
+        use Effect::*;
+        !matches!(self, Static | Music | Spectrum | Shock | Level | Dance | Load | Heartbeat | Screen | Typing | Daylight | Clock)
     }
     /// The time in milliseconds after which it looks different.
-    pub fn pace(self) -> u64 {
+    pub fn pace(self, outside: &Outside) -> u64 {
         match self {
             Effect::Load => 500,
-            Effect::Screen => 100,
+            Effect::Daylight => 5000,
+            Effect::Clock => 1000,
+            Effect::Weather if !matches!(outside.sky, Sky::Rain | Sky::Snow | Sky::Storm) => 150,
             _ => 50,
         }
     }
     pub fn has_direction(self) -> bool {
-        matches!(self, Effect::Wave | Effect::Gradient | Effect::Comet)
+        use Effect::*;
+        matches!(self, Wave | Gradient | Ocean | Comet | Meteors | Digits | Radar | Marching | Balls | Spectrum | Album | Level | Clock)
+    }
+    /// It follows the music.
+    pub fn hears(self) -> bool {
+        self.family() == Family::Music
+    }
+    /// It is still as long as nobody plays or presses anything.
+    pub fn waits(self) -> bool {
+        matches!(self, Effect::Music | Effect::Spectrum | Effect::Shock | Effect::Level | Effect::Dance | Effect::Typing)
+    }
+    /// It has to know what time it is.
+    pub fn tells_time(self) -> bool {
+        matches!(self, Effect::Daylight | Effect::Clock)
     }
 }
 
@@ -84,8 +248,9 @@ pub struct Scene {
 const fn scene(effect: Effect, first: &'static str, second: &'static str, speed: u8) -> Scene {
     Scene { effect, first, second, speed }
 }
-/// Like the desktop, calm, sea, sunset, forest, fireplace, night, neon, rainbow, white.
-pub const SCENES: [Scene; 10] = [
+/// Like the desktop, calm, sea, sunset, forest, fireplace, night, neon, rainbow, white, polar night, big city, sweets, concert,
+/// candlelight, theatre, winter, old computer.
+pub const SCENES: [Scene; 18] = [
     scene(Effect::Static, "", "", 4),
     scene(Effect::Breathing, "", "", 2),
     scene(Effect::Gradient, "#0040ff", "#00ffc8", 3),
@@ -96,7 +261,28 @@ pub const SCENES: [Scene; 10] = [
     scene(Effect::Comet, "#ff00c8", "#00c8ff", 6),
     scene(Effect::Wave, "", "", 4),
     scene(Effect::Static, "#ffffff", "", 4),
+    scene(Effect::Aurora, "#00c8ff", "#b4dcff", 3),
+    scene(Effect::Meteors, "#ff00c8", "#00f0ff", 6),
+    scene(Effect::Lava, "#ff3c96", "#5a00ff", 3),
+    scene(Effect::Shock, "#ff0078", "#00c8ff", 4),
+    scene(Effect::Candles, "", "", 4),
+    scene(Effect::Marching, "", "", 4),
+    scene(Effect::Snow, "", "", 3),
+    scene(Effect::Digits, "", "", 5),
 ];
+/// What it is like outside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outside {
+    pub sky: Sky,
+    pub day: bool,
+    /// When the sun rises and sets, in minutes after midnight.
+    pub sun: (f32, f32),
+}
+impl Default for Outside {
+    fn default() -> Outside {
+        Outside { sky: Sky::Clear, day: true, sun: (390.0, 1110.0) }
+    }
+}
 /// What the effects feel of the computer.
 #[derive(Clone, Debug, Default)]
 pub struct Feel {
@@ -105,10 +291,77 @@ pub struct Feel {
     /// Both from 0 to 1.
     pub sound: f32,
     pub load: f32,
+    /// The sound from the low notes to the high ones.
+    pub bands: [f32; 5],
+    /// Beats that can still be seen: for how many seconds, and a number for each.
+    pub beats: Vec<(f32, u32)>,
+    /// Keys, likewise. Which ones they were is not known here.
+    pub taps: Vec<(f32, u32)>,
+    /// How busily someone types, from 0 to 1.
+    pub heat: f32,
+    /// How often the heart has beaten.
+    pub heart: f64,
     /// From left to right.
     pub screen: Vec<Rgb>,
+    /// The colours of what is being played.
+    pub cover: Vec<Rgb>,
+    /// Since midnight.
+    pub minute: f32,
+    pub outside: Outside,
     /// How much of a notification is still to be seen.
     pub flash: f32,
+}
+impl Feel {
+    /// Something to show an effect with, `time` being the seconds since it began: a song, somebody who types, a day
+    /// that takes half a minute.
+    pub fn sample(l: &Look, time: f64, outside: &Outside) -> Feel {
+        const BEAT: f64 = 0.52;
+        let beat = (time / BEAT) as u32;
+        let since = (time % BEAT) as f32;
+        let sing = |speed: f64, from: f64| (0.5 + 0.5 * (time * speed + from).sin()) as f32;
+        let low = 0.25 + 0.75 * (-since * 5.0).exp();
+        let bands = [low, 0.25 + 0.5 * sing(2.3, 0.0), 0.2 + 0.7 * sing(3.1, 1.0) * sing(0.9, 0.0), 0.15 + 0.7 * sing(4.3, 2.0) * sing(1.3, 0.0), 0.1 + 0.6 * sing(7.1, 4.0) * low];
+        let past = |every: f64, n: u32| (0..n).filter_map(move |b| Some((((time / every).fract() + b as f64) * every, ((time / every) as u32).checked_sub(b)?))).map(|(age, n)| (age as f32, n));
+        // Now and then nobody types.
+        let taps: Vec<_> = past(0.17, 14).filter(|(_, n)| n % 40 < 27 && n % 5 != 3).collect();
+        Feel {
+            turns: time * l.rate() as f64,
+            sound: low * 0.8,
+            load: sing(0.5, 0.0),
+            bands,
+            beats: past(BEAT, 4.min(beat + 1)).collect(),
+            heat: heat(&taps),
+            taps,
+            heart: time * 1.1,
+            screen: (0..12).map(|i| hue(0.5 + i as f32 / 24.0 + time as f32 * 0.03)).collect(),
+            cover: vec![[255, 50, 110], [110, 50, 255], [0, 190, 255], [255, 160, 30]],
+            minute: ((time * 45.0 + 600.0) % 1440.0) as f32,
+            outside: outside.clone(),
+            flash: 0.0,
+        }
+    }
+}
+/// How busily someone types, from the keys of the last seconds.
+pub fn heat(taps: &[(f32, u32)]) -> f32 {
+    1.0 - (-taps.iter().map(|t| (-t.0 / 1.5).exp()).sum::<f32>() / 4.0).exp()
+}
+/// Hears the beat in what the lows and the bass are doing, which it is told about 30 times a second.
+#[derive(Default)]
+pub struct Ear {
+    usual: f32,
+    last: f32,
+    /// A beat is over before the next one begins.
+    rest: u32,
+}
+impl Ear {
+    pub fn beat(&mut self, bands: &[f32; 5]) -> bool {
+        let low = bands[0] * 0.75 + bands[1] * 0.25;
+        let hit = self.rest == 0 && low > self.usual + 0.12 && low > self.last + 0.05;
+        self.rest = if hit { 8 } else { self.rest.saturating_sub(1) };
+        self.usual += (low - self.usual) * 0.12;
+        self.last = low;
+        hit
+    }
 }
 
 /// A colour of the rainbow, where 1 is all the way round.
@@ -118,9 +371,6 @@ pub fn hue(h: f32) -> Rgb {
         ((1.0 - k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
     };
     [part(5.0), part(3.0), part(1.0)]
-}
-fn scale(c: Rgb, k: f32) -> Rgb {
-    c.map(|v| (v as f32 * k.clamp(0.0, 1.0)).round() as u8)
 }
 pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let t = t.clamp(0.0, 1.0);
@@ -141,72 +391,6 @@ pub fn partner(c: Rgb) -> Rgb {
         return [0, 80, 255];
     }
     vivid(mix(c, [c[2], c[0], c[1]], 0.5))
-}
-/// A number from 0 to 1 that looks like chance and is always the same.
-fn chance(a: u32, b: u32) -> f32 {
-    let mut x = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77);
-    x = (x ^ x >> 15).wrapping_mul(0x2C1B_3C6D);
-    x = (x ^ x >> 12).wrapping_mul(0x297A_2D39);
-    ((x ^ x >> 15) & 0xFFFF) as f32 / 65535.0
-}
-fn round(t: f32) -> f32 {
-    0.5 - 0.5 * (t * std::f32::consts::TAU).cos()
-}
-
-/// The colour of lamp `n`, which is at `at` between the left end, 0, and the right end, 1.
-pub fn colour(l: &Look, f: &Feel, n: u32, at: f32) -> Rgb {
-    let turn = f.turns.fract() as f32;
-    let whole = (f.turns.max(0.0) as u64 & 0xFFFF_FFFF) as u32;
-    let way = if l.reverse { at } else { 1.0 - at };
-    let c = match l.effect {
-        Effect::Static => l.first,
-        Effect::Breathing => scale(l.first, 0.04 + 0.96 * round(turn).powf(1.6)),
-        Effect::Cycle => hue(turn),
-        Effect::Wave => hue(turn + way),
-        Effect::Gradient => mix(l.first, l.second, round(turn + way * 0.75)),
-        Effect::Comet => {
-            // It leaves on one side before it comes back on the other.
-            let behind = (turn * 1.5 - (1.0 - way)).rem_euclid(1.5);
-            mix(scale(l.second, 0.12), l.first, (1.0 - behind / 0.45).max(0.0).powf(1.8))
-        }
-        Effect::Twinkle => {
-            // Each lamp has a time of its own, and every time it lights up it is another one's turn.
-            let own = turn + chance(n, 1);
-            let time = whole.wrapping_add(own as u32);
-            let bright = round((own.fract() * 1.6).min(1.0)).powi(2) * if chance(n, time.wrapping_add(7)) > 0.35 { 1.0 } else { 0.15 };
-            scale(if chance(time, n.wrapping_add(3)) > 0.5 { l.first } else { l.second }, 0.06 + 0.94 * bright)
-        }
-        Effect::Fire => {
-            // Two flickers of different length on top of each other.
-            let flicker = |fast: f64, seed: u32| {
-                let t = f.turns * fast;
-                let (i, k) = ((t.max(0.0) as u64 & 0xFFFF_FFFF) as u32, t.fract() as f32);
-                let (a, b) = (chance(i, n * 31 + seed), chance(i.wrapping_add(1), n * 31 + seed));
-                a + (b - a) * k
-            };
-            let heat = flicker(17.0, 1) * 0.6 + flicker(41.0, 2) * 0.4;
-            scale(mix([255, 30, 0], [255, 140, 10], heat), 0.35 + 0.65 * heat)
-        }
-        Effect::Music => scale(mix(l.second, l.first, f.sound), 0.08 + 0.92 * f.sound.clamp(0.0, 1.0)),
-        Effect::Load => {
-            let x = f.load.clamp(0.0, 1.0);
-            if x < 0.5 {
-                mix([0, 255, 60], [255, 190, 0], x * 2.0)
-            } else {
-                mix([255, 190, 0], [255, 0, 0], x * 2.0 - 1.0)
-            }
-        }
-        Effect::Screen => match f.screen.len() {
-            0 => [0; 3],
-            len => f.screen[((at.clamp(0.0, 1.0) * len as f32) as usize).min(len - 1)],
-        },
-    };
-    let c = scale(c, l.brightness.min(100) as f32 / 100.0);
-    if f.flash > 0.0 {
-        mix(c, [255; 3], round(f.flash * 2.0) * 0.9)
-    } else {
-        c
-    }
 }
 /// Where `n` lamps in a row are.
 pub fn row(n: usize) -> Vec<f32> {
@@ -711,6 +895,12 @@ mod tests {
     fn at(turns: f64) -> Feel {
         Feel { turns, ..Default::default() }
     }
+    fn at_rest() -> Feel {
+        at(0.0)
+    }
+    fn ring_of(age: f32, n: u32) -> Feel {
+        Feel { beats: vec![(age, n)], ..at(0.0) }
+    }
 
     #[test]
     fn the_rainbow_goes_round() {
@@ -734,13 +924,15 @@ mod tests {
         assert_eq!(colour(&c, &at(1.0 / 3.0), 0, 0.6), [0, 0, 31]);
         let l = look(Effect::Load);
         assert_eq!([0.0, 1.0].map(|load| colour(&l, &Feel { load, ..at(0.0) }, 0, 0.0)), [[0, 255, 60], [255, 0, 0]]);
-        let s = Feel { screen: vec![[1, 2, 3], [4, 5, 6]], ..at(0.0) };
-        assert_eq!([0.0, 0.49, 0.5, 1.0].map(|x| colour(&look(Effect::Screen), &s, 0, x)[0]), [1, 1, 4, 4]);
+        // Between two parts of the screen it is something in between.
+        let s = Feel { screen: vec![[10, 2, 3], [40, 5, 6]], ..at(0.0) };
+        assert_eq!([0.0, 0.25, 0.5, 0.75, 1.0].map(|x| colour(&look(Effect::Screen), &s, 0, x)[0]), [10, 10, 25, 40, 40]);
         assert_eq!(colour(&look(Effect::Screen), &at(0.0), 0, 0.5), [0; 3]);
     }
     #[test]
     fn nothing_jumps_from_one_picture_to_the_next() {
-        for e in [Effect::Breathing, Effect::Cycle, Effect::Wave, Effect::Gradient, Effect::Fire] {
+        use Effect::*;
+        for e in [Breathing, Cycle, Wave, Gradient, Plasma, Kaleidoscope, Candles, Aurora, Ocean, Lava, Fire, Galaxy, Fireflies, Album, Weather] {
             let l = look(e);
             let step = l.rate() as f64 / 20.0;
             for i in 0..2000 {
@@ -757,6 +949,110 @@ mod tests {
             assert_eq!(colour(&l, &at(0.4), 1, 0.3), [0; 3], "{effect:?}");
             assert_ne!(colour(&l, &Feel { flash: 0.25, ..at(0.4) }, 1, 0.3), [0; 3]);
         }
+    }
+    /// All pictures of 20 seconds, on a strip of 60 lamps.
+    fn film(l: &Look, outside: &Outside) -> Vec<Vec<Rgb>> {
+        let places = row(60);
+        (0..400).map(|i| Feel::sample(l, 3.0 + i as f64 * 0.05, outside)).map(|f| places.iter().enumerate().map(|(n, at)| colour(l, &f, n as u32, *at)).collect()).collect()
+    }
+    fn bright(picture: &[Rgb]) -> f32 {
+        picture.iter().map(|c| (c[0] as f32 * 0.2126 + c[1] as f32 * 0.7152 + c[2] as f32 * 0.0722) / 255.0).sum::<f32>() / picture.len() as f32
+    }
+    #[test]
+    fn every_effect_belongs_somewhere_and_shows_something() {
+        let all: Vec<Effect> = Family::ALL.into_iter().flat_map(|f| f.effects()).copied().collect();
+        assert_eq!(all.len(), Effect::ALL.len());
+        assert!(Effect::ALL.iter().all(|e| all.contains(e)));
+        for e in Effect::ALL {
+            let [first, second] = e.natural().unwrap_or([[255, 0, 0], [0, 0, 255]]);
+            let film = film(&Look { first, second, ..look(e) }, &Outside::default());
+            assert!(film.iter().flatten().flatten().any(|v| *v > 150), "{e:?} is always dark");
+            assert_eq!(film.iter().any(|p| *p != film[0]), e.moves(), "{e:?}");
+        }
+    }
+    /// More than three flashes a second can harm people. Counted as pairs of a rise and a fall by a tenth, as the rules for
+    /// web pages and films have it.
+    #[test]
+    fn no_effect_flashes_faster_than_is_safe() {
+        let skies = [Sky::Clear, Sky::Partly, Sky::Cloudy, Sky::Fog, Sky::Rain, Sky::Snow, Sky::Storm].map(|sky| Outside { sky, ..Default::default() });
+        for e in Effect::ALL {
+            for speed in [1, 4, 7, 10] {
+                for outside in &skies[..if e == Effect::Weather { skies.len() } else { 1 }] {
+                    let film: Vec<f32> = film(&Look { first: [255; 3], second: [0, 90, 255], speed, ..look(e) }, outside).iter().map(|p| bright(p)).collect();
+                    let (mut turns, mut end, mut up) = (vec![], film[0], true);
+                    for (i, v) in film.iter().enumerate() {
+                        if (*v > end) == up {
+                            end = *v;
+                        } else if (v - end).abs() > 0.1 {
+                            turns.push(i);
+                            (end, up) = (*v, !up);
+                        }
+                    }
+                    let most = turns.iter().map(|a| turns.iter().filter(|b| (*a..a + 20).contains(b)).count()).max().unwrap_or(0);
+                    assert!(most <= 6, "{e:?} at {speed}, {:?}: {most} changes in a second", outside.sky);
+                }
+            }
+        }
+    }
+    #[test]
+    fn effects_follow_what_they_feel() {
+        let mean = |e, f: &Feel| bright(&row(60).iter().map(|at| colour(&look(e), f, 0, *at)).collect::<Vec<_>>());
+        // The low notes are on the left, or on the right when turned round.
+        let f = Feel { bands: [1.0, 0.0, 0.0, 0.0, 0.0], ..at(0.0) };
+        let mut l = look(Effect::Spectrum);
+        assert!(colour(&l, &f, 0, 0.1)[0] > 200 && colour(&l, &f, 0, 0.9)[2] < 30);
+        l.reverse = true;
+        assert!(colour(&l, &f, 0, 0.9)[0] > 200);
+        // A beat runs outwards.
+        let ring = |age| Feel { beats: vec![(age, 0)], ..at(0.0) };
+        let s = look(Effect::Shock);
+        assert!(colour(&s, &ring(0.0), 0, 0.5)[0] > 200 && colour(&s, &ring(0.0), 0, 0.95)[0] < 10);
+        assert!(colour(&s, &ring(0.5), 0, 0.9)[0] > 80 && colour(&s, &ring(0.5), 0, 0.5)[0] < 10);
+        // Without a cover it takes the colours it has.
+        assert_ne!(mean(Effect::Album, &at(0.0)), mean(Effect::Album, &Feel { cover: vec![[0, 255, 0]], ..at(0.0) }));
+        // A key can be seen, and many of them make it warm.
+        let busy: Vec<_> = (0..16).map(|i| (i as f32 * 0.15, i)).collect();
+        assert!(mean(Effect::Typing, &Feel { taps: vec![(0.1, 3)], ..at(0.0) }) > mean(Effect::Typing, &at(0.0)));
+        assert_eq!(heat(&[]), 0.0);
+        // The louder, the longer.
+        let v = look(Effect::Level);
+        let long = |sound| row(60).iter().filter(|at| colour(&v, &Feel { sound, ..at_rest() }, 0, **at).iter().any(|c| *c > 60)).count();
+        assert_eq!([0.0, 0.48, 1.0].map(long), [0, 30, 60]);
+        // A beat changes the tiles, and between two beats they stay as they are.
+        let tiles = |age, n| row(60).iter().map(|at| colour(&look(Effect::Dance), &ring_of(age, n), 0, *at)).collect::<Vec<_>>();
+        assert_eq!(tiles(0.4, 5), tiles(0.5, 5));
+        assert_ne!(tiles(0.4, 5), tiles(0.4, 6));
+        assert_eq!(tiles(0.0, 6), tiles(0.5, 5));
+        // Half past three: the short hand is a bit after a quarter of the dial, the long one in the middle.
+        let c = Look { first: [255, 0, 0], second: [0, 0, 255], ..look(Effect::Clock) };
+        let half = Feel { minute: 15.5 * 60.0, ..at(0.0) };
+        assert!(colour(&c, &half, 0, 3.5 / 12.0)[0] > 200 && colour(&c, &half, 0, 0.5)[2] > 200);
+        assert!(colour(&c, &half, 0, 0.8).iter().all(|v| *v < 40));
+        assert!(heat(&busy) > 0.7 && heat(&[(4.0, 1)]) < 0.05);
+    }
+    #[test]
+    fn the_sky_goes_with_the_clock_and_the_weather() {
+        let now = |minute| colour(&look(Effect::Daylight), &Feel { minute, ..at(0.0) }, 0, 0.5);
+        let (night, evening, noon) = (now(60.0), now(1110.0), now(750.0));
+        assert!(night.iter().all(|v| *v < 40) && night[2] > night[0], "{night:?}");
+        assert!(evening[0] > 150 && evening[2] < 90, "{evening:?}");
+        assert!(noon.iter().all(|v| *v > 180), "{noon:?}");
+        let mean = |sky, day| bright(&film(&look(Effect::Weather), &Outside { sky, day, ..Default::default() }).concat());
+        assert!(mean(Sky::Clear, true) > mean(Sky::Clear, false) && mean(Sky::Cloudy, true) > mean(Sky::Cloudy, false));
+        assert!(mean(Sky::Cloudy, true) > mean(Sky::Storm, true));
+    }
+    #[test]
+    fn the_beat_is_heard() {
+        let beats = |level: &dyn Fn(u32) -> f32| {
+            let mut ear = Ear::default();
+            (0..300).filter(|i| ear.beat(&[level(*i), 0.3, 0.0, 0.0, 0.0])).collect::<Vec<_>>()
+        };
+        // Two in a second, for ten seconds.
+        let drum = beats(&|i| 0.2 + 0.8 * 0.75f32.powi(i as i32 % 15));
+        assert_eq!(drum.len(), 20, "{drum:?}");
+        assert!(drum.windows(2).all(|w| w[1] - w[0] == 15));
+        assert!(beats(&|_| 0.0).is_empty());
+        assert!(beats(&|_| 0.9).len() <= 1);
     }
     #[test]
     fn colours_of_the_screen_become_colours_of_lamps() {

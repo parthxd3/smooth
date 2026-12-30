@@ -537,14 +537,28 @@ impl Lamps {
         self.speed = self.speed.clamp(1, 10);
         self.brightness = self.brightness.min(100);
     }
-    /// With the accent colour where none was chosen.
+    /// Where no colour was chosen it is the one that suits the effect, or that of the desktop.
     pub fn look(&self, accent: Color) -> light::Look {
-        let first = Color::parse(&self.first).map_or_else(|| light::vivid(accent.bytes()), Color::bytes);
-        let second = Color::parse(&self.second).map_or_else(|| light::partner(first), Color::bytes);
+        let natural = self.effect.natural();
+        let chosen = Color::parse(&self.first).map(Color::bytes);
+        let first = chosen.or(natural.map(|n| n[0])).unwrap_or_else(|| light::vivid(accent.bytes()));
+        let second = Color::parse(&self.second).map(Color::bytes).or(natural.filter(|_| chosen.is_none()).map(|n| n[1])).unwrap_or_else(|| light::partner(first));
         light::Look { effect: self.effect, first, second, speed: self.speed, brightness: self.brightness, reverse: self.reverse }
     }
     pub fn is(&self, s: &light::Scene) -> bool {
         self.effect == s.effect && (self.effect.colours() < 1 || self.first == s.first) && (self.effect.colours() < 2 || self.second == s.second) && (!self.effect.has_speed() || self.speed == s.speed)
+    }
+    /// Another effect. Colours that came with a ready-made look go with it.
+    pub fn turn_to(&mut self, e: light::Effect) {
+        if e != self.effect && light::SCENES.iter().any(|s| self.is(s)) {
+            self.first.clear();
+            self.second.clear();
+        }
+        self.effect = e;
+    }
+    pub fn with(mut self, e: light::Effect) -> Lamps {
+        self.turn_to(e);
+        self
     }
     pub fn take(&mut self, s: &light::Scene) {
         (self.effect, self.first, self.second, self.speed) = (s.effect, s.first.into(), s.second.into(), s.speed);
@@ -565,6 +579,8 @@ pub struct Lights {
     pub flash: bool,
     /// Lamps on each of the two headers for strips.
     pub strips: [usize; 2],
+    /// One picture across all devices, and not the same one on each.
+    pub flow: bool,
     /// Devices nobody touches.
     pub alone: Vec<String>,
     pub all: Lamps,
@@ -573,7 +589,7 @@ pub struct Lights {
 }
 impl Default for Lights {
     fn default() -> Self {
-        Self { on: false, razer: true, openrgb: true, dark_away: true, dark_quiet: false, flash: false, strips: [60; 2], alone: vec![], all: Lamps::default(), own: BTreeMap::new() }
+        Self { on: false, razer: true, openrgb: true, dark_away: true, dark_quiet: false, flash: false, strips: [60; 2], flow: false, alone: vec![], all: Lamps::default(), own: BTreeMap::new() }
     }
 }
 impl Lights {

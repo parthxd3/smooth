@@ -218,6 +218,10 @@ fn put(format: u32, data: &[u8]) -> bool {
         SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
     }
 }
+/// Another number whenever something else has been put into it.
+pub fn count() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
 pub fn write(owner: isize, c: &Clip) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };

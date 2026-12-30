@@ -3,7 +3,7 @@
 use crate::gfx::Gfx;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use windows::core::*;
@@ -55,6 +55,8 @@ pub struct Shared {
     /// The language of the texts. It decides which typeface stands in for signs that the chosen one does not have.
     locale: RefCell<HSTRING>,
     round: ID2D1StrokeStyle,
+    long: ID2D1StrokeStyle,
+    dots: ID2D1StrokeStyle,
     /// Figures of equal width, so clocks and percentages do not wobble.
     tabular: IDWriteTypography,
     widths: RefCell<Widths>,
@@ -69,6 +71,9 @@ impl Shared {
     pub(crate) fn new(factory: &ID2D1Factory1) -> Result<Self> {
         unsafe {
             let cap = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, ..Default::default() };
+            // In widths of the line. A dash without any length is a dot, as its ends are round.
+            let dash = D2D1_STROKE_STYLE_PROPERTIES { dashStyle: D2D1_DASH_STYLE_CUSTOM, dashCap: D2D1_CAP_STYLE_ROUND, ..cap };
+            let old = factory.cast::<ID2D1Factory>()?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let tabular = dwrite.CreateTypography()?;
             tabular.AddFontFeature(DWRITE_FONT_FEATURE { nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, parameter: 1 })?;
@@ -81,7 +86,9 @@ impl Shared {
                 cells: Default::default(),
                 family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
                 locale: Default::default(),
-                round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?,
+                round: old.CreateStrokeStyle(&cap, None)?,
+                long: old.CreateStrokeStyle(&dash, Some(&[2.6, 2.8]))?,
+                dots: old.CreateStrokeStyle(&dash, Some(&[0.0, 2.3]))?,
             })
         }
     }
@@ -247,7 +254,17 @@ impl Bitmap {
     }
 }
 
+/// How a line goes: whole, or in pieces.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Dash {
+    #[default]
+    None,
+    Long,
+    Dots,
+}
+
 pub struct Painter<'a> {
+    line: Cell<Dash>,
     dc: &'a ID2D1DeviceContext,
     gfx: &'a Gfx,
     base: Matrix3x2,
@@ -274,7 +291,7 @@ impl<'a> Painter<'a> {
             dc.SetTransform(&base);
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         }
-        Self { dc, gfx, base, scale, size, seen: rect(0.0, 0.0, size.0, size.1), clips: vec![] }
+        Self { line: Cell::default(), dc, gfx, base, scale, size, seen: rect(0.0, 0.0, size.0, size.1), clips: vec![] }
     }
     pub fn shared(&self) -> &'a Shared {
         &self.gfx.shared
@@ -316,7 +333,7 @@ impl<'a> Painter<'a> {
         let a = a.inset(width / 2.0, width / 2.0);
         let q = (radius - width / 2.0).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
         if let Some(b) = self.brush(col) {
-            unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
+            unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, self.dash()) }
         }
     }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
@@ -423,7 +440,7 @@ impl<'a> Painter<'a> {
             }
         });
         if let (Some(g), Some(b)) = (g, self.brush(col)) {
-            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+            unsafe { self.dc.DrawGeometry(&g, &b, width, self.dash().unwrap_or(&self.gfx.shared.round)) }
         }
     }
     /// Straight lines from point to point.
@@ -435,7 +452,7 @@ impl<'a> Painter<'a> {
             s.EndFigure(D2D1_FIGURE_END_OPEN);
         });
         if let (Some(g), Some(b)) = (g, self.brush(col)) {
-            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+            unsafe { self.dc.DrawGeometry(&g, &b, width, self.dash().unwrap_or(&self.gfx.shared.round)) }
         }
     }
     /// The ellipse that fits in `a`: filled, or with a line of this width along its edge.
@@ -444,9 +461,39 @@ impl<'a> Painter<'a> {
         let e = D2D1_ELLIPSE { point: v2(a.cx(), a.cy()), radiusX: a.w / 2.0, radiusY: a.h / 2.0 };
         unsafe {
             match width {
-                Some(w) => self.dc.DrawEllipse(&e, &b, w, None),
+                Some(w) => self.dc.DrawEllipse(&e, &b, w, self.dash()),
                 None => self.dc.FillEllipse(&e, &b),
             }
+        }
+    }
+    /// Straight lines from corner to corner and back to the first: filled, or with a line of this width.
+    pub fn corners(&self, points: &[(f32, f32)], width: Option<f32>, col: Color) {
+        let Some((f, rest)) = points.split_first() else { return };
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(f.0, f.1), D2D1_FIGURE_BEGIN_FILLED);
+            rest.iter().for_each(|p| s.AddLine(v2(p.0, p.1)));
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe {
+                match width {
+                    Some(w) => self.dc.DrawGeometry(&g, &b, w, self.dash().unwrap_or(&self.gfx.shared.round)),
+                    None => self.dc.FillGeometry(&g, &b, None),
+                }
+            }
+        }
+    }
+    /// All lines, frames and ellipses in there are drawn like this.
+    pub fn dashed(&self, d: Dash, draw: impl FnOnce()) {
+        let was = self.line.replace(d);
+        draw();
+        self.line.set(was);
+    }
+    fn dash(&self) -> Option<&ID2D1StrokeStyle> {
+        match self.line.get() {
+            Dash::None => None,
+            Dash::Long => Some(&self.gfx.shared.long),
+            Dash::Dots => Some(&self.gfx.shared.dots),
         }
     }
     /// Many small boxes in one colour.

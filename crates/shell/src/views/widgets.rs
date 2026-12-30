@@ -77,11 +77,11 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
 }
 
 /// What is under the heading of the whiteboard's panel.
-const BOARD_TALL: f32 = 2.0 * 46.0 + 8.0 + 42.0 + 42.0 + 2.0 * 66.0 + 4.0 * 38.0;
+const BOARD_TALL: f32 = 2.0 * 46.0 + 8.0 + 2.0 * 40.0 + 2.0 * 42.0 + 66.0 + 4.0 * 38.0;
 /// The whiteboard: open it, and choose what it draws with and on.
 fn board(ui: &mut Ui, mut a: Rect) {
     use crate::board::*;
-    use smooth_core::board::{ink, Ground, Options, Paper, Tool, INKS, WIDTHS};
+    use smooth_core::board::{ink, Ground, Options, Paper, Style, Tool, INKS, WIDTHS};
     let (o, c) = (ui.st.board.clone(), ui.c);
     let with = |f: &dyn Fn(&mut Options)| {
         let mut o = o.clone();
@@ -98,8 +98,9 @@ fn board(ui: &mut Ui, mut a: Rect) {
         s.role = Role::Radio(on);
         s.tip = Some(label.to_string());
     };
-    let row = a.cut_top(42.0).inset(0.0, 3.0);
-    for (t, r) in Tool::ALL.into_iter().zip(row.columns(Tool::ALL.len(), 0.0)) {
+    let half = Tool::ALL.len().div_ceil(2);
+    let rows: Vec<Rect> = (0..2).flat_map(|_| a.cut_top(40.0).inset(0.0, 2.0).columns(half, 0.0)).collect();
+    for (t, r) in Tool::ALL.into_iter().zip(rows) {
         let (on, r) = (o.tool == t, r.inset(1.0, 1.0));
         if on {
             ui.p.fill(r, 10.0, c.accent);
@@ -122,13 +123,33 @@ fn board(ui: &mut Ui, mut a: Rect) {
         width_icon(ui.p, n, r, if on { c.on_accent } else { c.text });
         pick(ui, r, on, &format!("{} {}", tr("Thickness"), n + 1), with(&|o| o.width = n));
     }
-    let paper: Vec<_> = Paper::ALL.into_iter().map(|p| (paper_name(p).to_string(), o.paper == p, with(&|o| o.paper = p))).collect();
-    let ground: Vec<_> = Ground::ALL.into_iter().map(|g| (ground_name(g).to_string(), o.ground == g, with(&|o| o.ground = g))).collect();
-    for (label, items) in [(tr("Paper"), paper), (tr("Board"), ground)] {
-        let mut r = a.cut_top(66.0);
-        ui.text(label, r.cut_top(24.0), 12.5, 400, c.dim);
-        ui.segments(r.cut_top(36.0), &items);
+    let mut row = a.cut_top(42.0).inset(0.0, 5.0);
+    let styles = row.cut_right(4.0 * 34.0);
+    let sign = |ui: &mut Ui, r: Rect, on: bool| {
+        if on {
+            ui.p.fill(r.inset(0.5, 0.5), 9.0, c.accent);
+        }
+        if on {
+            c.on_accent
+        } else {
+            c.text
+        }
+    };
+    for (n, r) in Paper::ALL.into_iter().zip(row.columns(Paper::ALL.len(), 0.0)) {
+        let r = r.center(32.0, 32.0);
+        let col = sign(ui, r, o.paper == n);
+        paper_icon(ui.p, n, r, col);
+        pick(ui, r, o.paper == n, &format!("{}: {}", tr("Paper"), paper_name(n)), with(&|o| o.paper = n));
     }
+    for (n, r) in Style::ALL.into_iter().zip(styles.columns(Style::ALL.len(), 0.0)) {
+        let col = sign(ui, r, o.style == n);
+        style_icon(ui.p, n, r, col);
+        pick(ui, r, o.style == n, style_name(n), with(&|o| o.style = n));
+    }
+    let ground: Vec<_> = Ground::ALL.into_iter().map(|g| (ground_name(g).to_string(), o.ground == g, with(&|o| o.ground = g))).collect();
+    let mut r = a.cut_top(66.0);
+    ui.text(tr("Board"), r.cut_top(24.0), 12.5, 400, c.dim);
+    ui.segments(r.cut_top(36.0), &ground);
     let all = [
         (tr("Neat shapes"), o.neat, with(&|o| o.neat ^= true)),
         (tr("Steady hand"), o.steady, with(&|o| o.steady ^= true)),

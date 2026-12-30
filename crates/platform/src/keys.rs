@@ -594,6 +594,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     }
                     let was = m.win;
                     let vk = if k.scanCode == 0x29 && !k.flags.contains(LLKHF_EXTENDED) { ABOVE_TAB } else { k.vkCode as u16 };
+                    if down && !m.down[vk as usize & 255] {
+                        crate::lights::tap();
+                    }
                     let v = m.step(vk, down, &on, k.time, injected);
                     if m.win != was && crate::haul::wanted() || was && !m.win {
                         let _ = PostThreadMessageW(GetCurrentThreadId(), crate::haul::WATCH, WPARAM(m.win as usize), LPARAM(0));

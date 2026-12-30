@@ -694,6 +694,10 @@ impl App {
                 crate::pick::colour(&self.link);
             }
             Act::Quit => self.quit(),
+            Act::Effects(device, family) => {
+                self.st.effects = Some((device, family));
+                self.dirty |= topic::VIEW;
+            }
             Act::FindLights => {
                 if let Some(to) = &self.to.lights {
                     let _ = to.send(smooth_platform::lights::Cmd::Search);

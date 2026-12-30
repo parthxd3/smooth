@@ -76,9 +76,9 @@ impl Color {
     }
 }
 
-/// The hue covering the most of an image, weighted towards colours that read as colours.
-/// `None` for a grey image.
-pub fn accent(rgba: &[u8]) -> Option<Color> {
+/// How much of an image each of 36 hues covers, weighted towards colours that read as colours, and their mean colour.
+/// The number of its points comes last.
+fn hues(rgba: &[u8]) -> ([f32; 36], [Color; 36], f32) {
     let mut w = [0f32; 36];
     let mut sum = [(0f32, 0f32, 0f32); 36];
     let mut n = 0f32;
@@ -96,13 +96,38 @@ pub fn accent(rgba: &[u8]) -> Option<Color> {
         sum[i].1 += c.g * k;
         sum[i].2 += c.b * k;
     }
+    let mean = std::array::from_fn(|i| Color { r: sum[i].0 / w[i].max(1e-6), g: sum[i].1 / w[i].max(1e-6), b: sum[i].2 / w[i].max(1e-6), a: 1.0 });
+    (w, mean, n)
+}
+fn strongest(w: &[f32; 36]) -> usize {
     let smooth = |i: usize| w[i] + 0.6 * (w[(i + 1) % 36] + w[(i + 35) % 36]);
-    let i = (0..36).max_by(|&a, &b| smooth(a).total_cmp(&smooth(b)))?;
-    if w[i] < n * 0.004 || w[i] == 0.0 {
-        return None;
+    (0..36).max_by(|&a, &b| smooth(a).total_cmp(&smooth(b))).unwrap_or(0)
+}
+/// The hue covering the most of an image, weighted towards colours that read as colours.
+/// `None` for a grey image.
+pub fn accent(rgba: &[u8]) -> Option<Color> {
+    let (w, mean, n) = hues(rgba);
+    let i = strongest(&w);
+    (w[i] >= n * 0.004 && w[i] > 0.0).then(|| vivid(mean[i]))
+}
+/// Up to `most` colours of an image that differ from each other, the strongest first. Empty for a grey image.
+pub fn palette(rgba: &[u8], most: usize) -> Vec<Color> {
+    let (mut w, mean, n) = hues(rgba);
+    let mut out = vec![];
+    let mut first = 0.0;
+    while out.len() < most {
+        let i = strongest(&w);
+        if w[i] <= 0.0 || w[i] < n * 0.004 || w[i] < first * 0.06 {
+            break;
+        }
+        if out.is_empty() {
+            first = w[i];
+        }
+        out.push(mean[i]);
+        // What is near is the same colour for the eye.
+        (33..=39).for_each(|by| w[(i + by) % 36] = 0.0);
     }
-    let c = Color { r: sum[i].0 / w[i], g: sum[i].1 / w[i], b: sum[i].2 / w[i], a: 1.0 };
-    Some(vivid(c))
+    out
 }
 
 /// Same hue, in the range where it works as an accent on dark and light glass.

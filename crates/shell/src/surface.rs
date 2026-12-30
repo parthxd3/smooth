@@ -1,10 +1,10 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, Ctx, Drawn, LampRow, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lamps, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
@@ -64,6 +64,8 @@ struct Body {
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
+    /// The rows of lamps, and where the first dot of each is in the list of all.
+    lamps: Option<(Vec<LampRow>, Lamps)>,
     thumb: SpriteVisual,
     area: Rect,
     total: f32,
@@ -89,7 +91,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, lamps: None, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -160,6 +162,40 @@ impl Body {
                     kids.Remove(&c.visual)?;
                 }
             }
+        }
+        let rows = std::mem::take(&mut self.out.lamps);
+        let same = |a: &[LampRow]| a.len() == rows.len() && a.iter().zip(&rows).all(|(a, b)| (a.r, a.n) == (b.r, b.n));
+        match &mut self.lamps {
+            Some((was, _)) if !cx.motion.reduced && same(was) => *was = rows,
+            _ => {
+                if let Some((_, l)) = self.lamps.take() {
+                    kids.Remove(&l.visual)?;
+                }
+                if !rows.is_empty() && !cx.motion.reduced {
+                    let dots: Vec<_> = rows.iter().flat_map(LampRow::dots).map(|(x, y, q)| (x * k, y * k, q * k)).collect();
+                    let l = Lamps::new(cx.gfx, (self.area.w * k, self.total * k), &dots)?;
+                    kids.InsertAtTop(&l.visual)?;
+                    self.lamps = Some((rows, l));
+                }
+            }
+        }
+        Ok(())
+    }
+    /// What the lamps look like `time` seconds after they began.
+    fn shine(&mut self, st: &State, time: f64) -> Result<()> {
+        let Some((rows, l)) = &mut self.lamps else { return Ok(()) };
+        let mut n = 0;
+        for row in rows {
+            // Near the edges of the list everything fades.
+            let y = row.r.cy() - self.scroll;
+            let fade = |from_edge: f32| ((from_edge - 6.0) / 22.0).clamp(0.0, 1.0);
+            let a = if self.total > self.area.h { (if self.scroll > 0.0 { fade(y) } else { 1.0 }) * (if self.scroll < (self.total - self.area.h) { fade(self.area.h - y) } else { 1.0 }) } else { 1.0 };
+            if a > 0.0 {
+                for (i, c) in row.colours(st, time).into_iter().enumerate() {
+                    l.set(n + i, c.alpha(a))?;
+                }
+            }
+            n += row.n;
         }
         Ok(())
     }
@@ -612,6 +648,14 @@ impl Page {
     pub fn levels(&self, v: &[f32; 5], time: Duration) {
         if let Some(w) = &self.wave {
             let _ = w.2.set(v, time);
+        }
+    }
+    pub fn has_lamps(&self) -> bool {
+        self.body.as_ref().is_some_and(|b| b.lamps.is_some())
+    }
+    pub fn shine(&mut self, st: &State, time: f64) {
+        if let Some(b) = &mut self.body {
+            let _ = b.shine(st, time);
         }
     }
     pub fn has_wave(&self) -> bool {

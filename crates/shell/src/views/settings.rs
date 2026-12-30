@@ -7,7 +7,7 @@ use smooth_core::color::Color;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
-use smooth_core::light::{self, Effect};
+use smooth_core::light::{self, Effect, Family};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
@@ -999,6 +999,15 @@ fn accent(l: &mut List) {
     swatches(l, tr("Accent"), tr("Automatic follows the wallpaper"), &st.cfg.look.accent, &v, |c, v| c.look.accent = v);
 }
 
+fn family_name(f: Family) -> &'static str {
+    match f {
+        Family::Colours => tr("Colours"),
+        Family::Nature => tr("Nature"),
+        Family::Motion => tr("Moving"),
+        Family::Music => tr("Music"),
+        Family::Live => tr("Reactive"),
+    }
+}
 pub fn effect_name(e: Effect) -> &'static str {
     match e {
         Effect::Static => tr("One colour"),
@@ -1006,17 +1015,85 @@ pub fn effect_name(e: Effect) -> &'static str {
         Effect::Cycle => tr("Colour cycle"),
         Effect::Wave => tr("Rainbow"),
         Effect::Gradient => tr("Two colours"),
-        Effect::Comet => tr("Comet"),
-        Effect::Twinkle => tr("Stars"),
+        Effect::Plasma => tr("Plasma"),
+        Effect::Kaleidoscope => tr("Kaleidoscope"),
+        Effect::Neon => tr("Neon sign"),
+        Effect::Aurora => tr("Northern lights"),
+        Effect::Ocean => tr("Waves"),
+        Effect::Lava => tr("Lava lamp"),
         Effect::Fire => tr("Fire"),
+        Effect::Storm => tr("Thunderstorm"),
+        Effect::Rain => tr("Raindrops"),
+        Effect::Galaxy => tr("Galaxy"),
+        Effect::Twinkle => tr("Stars"),
+        Effect::Fireflies => tr("Fireflies"),
+        Effect::Candles => tr("Candles"),
+        Effect::Snow => tr("Snowfall"),
+        Effect::Comet => tr("Comet"),
+        Effect::Meteors => tr("Shooting stars"),
+        Effect::Scanner => tr("Scanner"),
+        Effect::Fireworks => tr("Fireworks"),
+        Effect::Digits => tr("Digital rain"),
+        Effect::Radar => tr("Radar"),
+        Effect::Marching => tr("Marching lights"),
+        Effect::Balls => tr("Bouncing balls"),
         Effect::Music => tr("With the music"),
+        Effect::Spectrum => tr("Equaliser"),
+        Effect::Shock => tr("On the beat"),
+        Effect::Album => tr("Album cover"),
+        Effect::Level => tr("Level meter"),
+        Effect::Dance => tr("Dance floor"),
         Effect::Load => tr("Processor load"),
+        Effect::Heartbeat => tr("Heartbeat"),
         Effect::Screen => tr("Like the screen"),
+        Effect::Typing => tr("With every key"),
+        Effect::Daylight => tr("Daylight"),
+        Effect::Weather => tr("Weather"),
+        Effect::Clock => tr("Clock"),
+    }
+}
+/// What is worth knowing about an effect.
+fn about_effect(st: &State, e: Effect) -> &'static str {
+    match e {
+        Effect::Music => tr("While something is playing"),
+        Effect::Spectrum => tr("Low notes on one side, high ones on the other, while something is playing."),
+        Effect::Shock => tr("Every beat sends a ring of light from the middle to both ends."),
+        Effect::Album => tr("The colours of the album cover flow by while something is playing."),
+        Effect::Level => tr("The louder the music, the longer the bar."),
+        Effect::Dance => tr("Every beat gives the tiles new colours."),
+        Effect::Load => tr("Green at rest, red when it is busy"),
+        Effect::Heartbeat => tr("The busier the processor, the faster it beats."),
+        Effect::Screen => tr("Looks at the screen ten times a second"),
+        Effect::Typing => tr("Every key press sends out a ring, and fast typing makes it glow. The lights only learn the moment, never which key it was."),
+        Effect::Daylight => tr("The sky from dawn to night, with the sun where it stands right now."),
+        Effect::Weather if st.cfg.weather.town.is_none() => tr("Choose a town for the weather first. Until then the sun shines."),
+        Effect::Weather => tr("Sun, clouds, rain, snow or a thunderstorm, as it is outside right now."),
+        Effect::Clock => tr("The first colour is the hour, the second one the minute. From one end to the other is once round the dial."),
+        _ => "",
     }
 }
 /// The names of `light::SCENES`.
 pub fn scene_names() -> [&'static str; light::SCENES.len()] {
-    [tr("Like the desktop"), tr("Calm breath"), tr("Ocean"), tr("Sunset"), tr("Forest"), tr("Fireplace"), tr("Night sky"), tr("Neon"), tr("Rainbow"), tr("White")]
+    [
+        tr("Like the desktop"),
+        tr("Calm breath"),
+        tr("Ocean"),
+        tr("Sunset"),
+        tr("Forest"),
+        tr("Fireplace"),
+        tr("Night sky"),
+        tr("Neon"),
+        tr("Rainbow"),
+        tr("White"),
+        tr("Polar night"),
+        tr("Big city"),
+        tr("Candy"),
+        tr("Concert"),
+        tr("Candlelight"),
+        tr("Theatre"),
+        tr("Winter"),
+        tr("Old computer"),
+    ]
 }
 /// What a light does compared to the others.
 pub fn light_ways() -> [&'static str; 3] {
@@ -1058,8 +1135,11 @@ fn lights(l: &mut List) {
         return;
     }
     light_look(l, None);
-    l.section(tr("Devices"));
     let all = &st.lights.devices;
+    if all.len() > 1 {
+        l.toggle(tr("One picture across all devices"), tr("It goes from the case to the keyboard and the mouse"), c.flow, |c| c.lights.flow ^= true);
+    }
+    l.section(tr("Devices"));
     let ways = light_ways();
     let widest = ways.iter().map(|w| l.ui.p.measure(w, 13.0, 600)).fold(0.0, f32::max);
     for d in all {
@@ -1102,6 +1182,36 @@ fn lights(l: &mut List) {
     l.button(tr("Dynamic Lighting"), tr("What Windows itself does with lights"), tr("Open settings"), Act::Url("ms-settings:personalization-lighting".into()));
     l.note(tr("If a light does not follow or flickers, the program of its maker still has it too. Switch the lighting off there."));
 }
+/// The effects of one family, each with a few lamps that show what it does.
+fn effects(l: &mut List, id: &Option<String>, c: &Lamps, family: Family) {
+    const HIGH: f32 = 58.0;
+    const GAP: f32 = 6.0;
+    let st = l.ui.st;
+    for row in family.effects().chunks(3) {
+        let line = l.a.cut_top(HIGH + GAP);
+        if l.dry {
+            continue;
+        }
+        for (e, cell) in row.iter().zip(rect(line.x, line.y, line.w, HIGH).columns(3, GAP)) {
+            let (e, on) = (*e, *e == c.effect);
+            l.ui.p.fill(cell, ROW_RADIUS, if on { l.ui.c.raised } else { l.ui.c.card });
+            if on {
+                l.ui.p.stroke(cell, ROW_RADIUS, 1.6, l.ui.c.accent);
+            }
+            let mut q = cell.inset(12.0, 9.0);
+            // As bright as it can be, so that one sees something.
+            let look = Lamps { brightness: 100, ..Lamps::clone(c).with(e) }.look(st.pal.accent);
+            l.ui.lamps(q.cut_top(16.0), 16, 4.0, look);
+            let name = effect_name(e);
+            l.ui.center(name, q, 12.5, if on { 600 } else { 400 }, l.ui.c.text);
+            let to = id.clone();
+            let s = l.ui.spot(cell, name, ROW_RADIUS, Act::Set(Rc::new(move |c| c.lights.of(to.as_deref()).turn_to(e))));
+            s.role = Role::Radio(on);
+            s.detail = tr("Effect").into();
+        }
+    }
+    l.a.cut_top(2.0);
+}
 /// How all of them look, or one that has a look of its own.
 fn light_look(l: &mut List, d: Option<&Device>) {
     let st = l.ui.st;
@@ -1117,33 +1227,35 @@ fn light_look(l: &mut List, d: Option<&Device>) {
     let r = l.a.cut_top(46.0).inset(0.0, 3.0);
     if !l.dry {
         l.ui.p.fill(r, ROW_RADIUS, l.ui.c.card);
-        let q = r.inset(ROW_PAD, 0.0);
-        let feel = light::Feel { turns: 0.42, sound: 0.8, load: 0.35, screen: (0..12).map(|i| light::hue(0.5 + i as f32 / 24.0)).collect(), flash: 0.0 };
-        for (n, at) in light::row(24).into_iter().enumerate() {
-            let [r, g, b] = light::colour(&look, &feel, n as u32, at).map(|v| v as f32 / 255.0);
-            l.ui.p.circle(q.x + at * q.w, q.cy(), 6.0, l.ui.c.track);
-            l.ui.p.circle(q.x + at * q.w, q.cy(), 5.0, Color { r, g, b, a: 1.0 });
-        }
+        l.ui.lamps(r.inset(ROW_PAD, 0.0), 32, 6.5, look);
     }
     let names = scene_names();
     let widest = |l: &List, v: &[&str]| v.iter().map(|w| l.ui.p.measure(w, 13.0, 600)).fold(0.0, f32::max);
     let w = widest(l, &names);
     l.select(tr("Ready-made"), "", light::SCENES.iter().position(|s| c.is(s)).map_or(tr("Your own"), |n| names[n]), w, Menu::Scene(id.clone()));
-    let w = widest(l, &Effect::ALL.map(effect_name));
-    let about = match c.effect {
-        Effect::Music => tr("While something is playing"),
-        Effect::Load => tr("Green at rest, red when it is busy"),
-        Effect::Screen => tr("Looks at the screen ten times a second"),
-        _ => "",
-    };
-    l.select(tr("Effect"), about, effect_name(c.effect), w, Menu::Effect(id.clone()));
+    let family = st.effects.as_ref().filter(|e| e.0 == id).map_or(c.effect.family(), |e| e.1);
+    let r = l.a.cut_top(44.0).inset(0.0, 4.0);
+    if !l.dry {
+        let from = l.ui.out.spots.len();
+        l.ui.segments(r, &Family::ALL.map(|f| (family_name(f).to_string(), f == family, Act::Effects(id.clone(), f))));
+        l.ui.out.spots[from..].iter_mut().for_each(|s| s.detail = tr("Effect").into());
+    }
+    effects(l, &id, c, family);
+    let about = about_effect(st, c.effect);
+    if !about.is_empty() && family == c.effect.family() {
+        l.note(about);
+    }
     let accent = |rgb: light::Rgb| Color { r: rgb[0] as f32 / 255.0, g: rgb[1] as f32 / 255.0, b: rgb[2] as f32 / 255.0, a: 1.0 };
     let ready = ["#ffffff", "#ff0000", "#ff6a00", "#ffc800", "#00ff3c", "#00ffc8", "#0040ff", "#8c00ff", "#ff0078"].map(|h| (h, "", Color::parse(h).unwrap_or(st.accent), h));
     for n in 0..c.effect.colours() {
+        // What it would be if nobody had chosen anything.
+        let auto = |own: Lamps| own.look(st.pal.accent);
+        let suits = c.effect.natural().is_some();
         let (title, sub, cur, auto) = if n == 0 {
-            (tr("Colour"), tr("Automatic follows the accent"), &c.first, light::vivid(st.pal.accent.bytes()))
+            (tr("Colour"), if suits { tr("Automatic is what suits the effect") } else { tr("Automatic follows the accent") }, &c.first, auto(Lamps { first: String::new(), ..c.clone() }).first)
         } else {
-            (tr("Second colour"), tr("Automatic goes with the first"), &c.second, light::partner(look.first))
+            let sub = if suits && c.first.is_empty() { tr("Automatic is what suits the effect") } else { tr("Automatic goes with the first") };
+            (tr("Second colour"), sub, &c.second, auto(Lamps { second: String::new(), ..c.clone() }).second)
         };
         let mut v = vec![("", "A", accent(auto), tr("Automatic"))];
         v.extend(ready);

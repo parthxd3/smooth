@@ -725,6 +725,14 @@ impl Overlay {
             s.page.levels(v, time);
         }
     }
+    pub fn has_lamps(&self) -> bool {
+        self.sheet.as_ref().is_some_and(|s| s.page.has_lamps())
+    }
+    pub fn shine(&mut self, st: &State, time: f64) {
+        if let Some(s) = &mut self.sheet {
+            s.page.shine(st, time);
+        }
+    }
     pub fn has_wave(&self) -> bool {
         self.bar.iter().any(|b| self.side.shows(b.0) && b.1.page.has_wave())
     }

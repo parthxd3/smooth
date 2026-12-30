@@ -14,6 +14,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
+use smooth_core::light::Effect;
 use smooth_core::release::{Memory, Moment, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -89,6 +90,8 @@ pub enum Tick {
     Github,
     Limits,
     Agents,
+    /// The lamps in the settings look different.
+    Lamps,
     /// Is there a new version?
     Update,
     /// What an update has left behind can go.
@@ -195,6 +198,8 @@ pub struct App {
     unsaid: Option<(String, String)>,
     /// What the lights were told last.
     lit: Option<lights::Plan>,
+    /// When the lamps in the settings began to move.
+    lamps: Instant,
     pub filming: crate::capture::Filming,
     /// The corner of a screen the pointer is in: screen and corner.
     pub corner: Option<(usize, usize)>,
@@ -346,6 +351,7 @@ impl App {
             itself: None,
             unsaid: None,
             lit: None,
+            lamps: Instant::now(),
             filming: Default::default(),
             corner: None,
             shown: Shown::default(),
@@ -636,6 +642,9 @@ impl App {
             self.at(Tick::Pill, t);
         }
         let dance = playing && (self.visible && !self.game && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave()) || self.lit.as_ref().is_some_and(lights::Plan::hears));
+        if self.lamps_move() && !self.waiting(Tick::Lamps) {
+            self.after(Tick::Lamps, 1);
+        }
         let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
         if player != self.listening {
             self.listening = player.clone();
@@ -644,7 +653,7 @@ impl App {
             } else {
                 audio::stop_listening();
                 self.st.levels = [0.0; os::audio::BANDS];
-                lights::SOUND.store(0, Relaxed);
+                lights::hear(&[0.0; os::audio::BANDS]);
                 let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
                 for s in &self.screens {
                     s.levels(&[0.0; 5], time);
@@ -653,8 +662,20 @@ impl App {
         }
     }
 
+    /// Can the lamps in the settings be seen?
+    fn lamps_move(&self) -> bool {
+        self.visible && !self.game && !self.motion.reduced && self.screens.iter().any(|s| s.has_lamps())
+    }
+
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::Lamps => {
+                if self.lamps_move() {
+                    let time = self.lamps.elapsed().as_secs_f64();
+                    self.screens.iter_mut().for_each(|s| s.shine(&self.st, time));
+                    self.after(Tick::Lamps, 50);
+                }
+            }
             Tick::Minute => {
                 self.st.now = util::local_now();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
@@ -1077,20 +1098,25 @@ impl App {
                 match new {
                     Some(p) => {
                         if !st.cover.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(&c.0, &p)) {
-                            let tint = smooth_core::color::accent(&p.rgba());
+                            let rgba = p.rgba();
+                            let tint = smooth_core::color::accent(&rgba);
+                            st.hues = smooth_core::color::palette(&rgba, 4).into_iter().map(|c| smooth_core::light::vivid(c.bytes())).collect();
                             st.cover = Some((p.clone(), Bitmap::new(p.w, p.h, p.bgra.clone()), tint));
                         }
                     }
-                    None => st.cover = None,
+                    None => {
+                        st.cover = None;
+                        st.hues.clear();
+                    }
                 }
                 st.track = t;
                 self.dirty |= topic::MEDIA;
+                self.lights();
             }
             Msg::Levels(v) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
                 let Some(v) = active_levels(self.listening.is_some(), playing, v) else { return };
-                // The low notes are what one feels.
-                lights::SOUND.store((v[0].max(v[1]).max(v[2] * 0.8).clamp(0.0, 1.0) * 1000.0) as u32, Relaxed);
+                lights::hear(&v);
                 if self.motion.reduced {
                     return;
                 }
@@ -1300,6 +1326,7 @@ impl App {
                 Some(w) => {
                     st.weather = Some(w);
                     self.dirty |= topic::WEATHER;
+                    self.lights();
                 }
                 // Perhaps there is no network yet.
                 None => self.later(Tick::Weather, 60_000),
@@ -1430,12 +1457,24 @@ impl App {
                 l
             };
             let own = c.own.iter().map(|(id, l)| (id.clone(), Some(look(l)))).chain(c.alone.iter().map(|id| (id.clone(), None))).collect();
-            lights::Plan { look: look(&c.all), own, lamps: c.strips, razer: c.razer, openrgb: c.openrgb }
+            let mut p = lights::Plan { look: look(&c.all), own, lamps: c.strips, razer: c.razer, openrgb: c.openrgb, flow: c.flow, cover: vec![], outside: Default::default() };
+            // Only what is asked for, so that nothing else is a new plan.
+            if p.uses(|e| e == Effect::Album) {
+                p.cover.clone_from(&self.st.hues);
+            }
+            if p.uses(|e| matches!(e, Effect::Daylight | Effect::Weather)) {
+                p.outside = self.st.outside();
+            }
+            p
         });
         if plan == self.lit {
             return;
         }
         self.lit.clone_from(&plan);
+        let typing = plan.as_ref().is_some_and(|p| p.uses(|e| e == Effect::Typing));
+        if lights::TYPING.swap(typing, Relaxed) != typing {
+            self.take_keys();
+        }
         let to = self.to.lights.get_or_insert_with(|| lights::start(self.link.post(Msg::Lights)));
         let _ = to.send(lights::Cmd::Plan(plan));
     }
@@ -1579,7 +1618,7 @@ impl App {
         smooth_platform::haul::DRAG.store(on && mouse.drag, Relaxed);
         smooth_platform::haul::ZONES.store(!self.st.cfg.spaces.zones.is_empty(), Relaxed);
         smooth_platform::haul::WHEEL.store(on && mouse.win_wheel, Relaxed);
-        if win_only || alt_tab || films || alt_z || smooth_platform::haul::wanted() || expand || on && (g.win_key || g.media_keys || clips) {
+        if win_only || alt_tab || films || alt_z || smooth_platform::haul::wanted() || expand || lights::TYPING.load(Relaxed) || on && (g.win_key || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();

@@ -277,7 +277,9 @@ because two would write over each other's pages; a second start brings the first
 
 `core/board.rs` is everything that needs no window: shapes, pages, undoing, what the eraser touches, and what a rough line was meant to be. Things are
 kept as what they are and not as pixels, so they stay sharp at any size and black turns white on a dark board. Only the parts of the window that changed are
-painted, and of a long line only the piece that is near. Nothing runs while nobody draws.
+painted, and of a long line only the piece that is near. Nothing runs while nobody draws. When the board moves, `Pane::move_on` copies the picture
+and only the strip that comes into view is painted. Windows sometimes keeps a part of the old picture on the screen after that, so 180 ms after
+the last move all of it is painted once more.
 
 The window never writes `config.toml`, which belongs to the shell. The tool, the colour and the paper have a file of their own, which the panel in the bar
 and the window both write and read again when they come forward.
@@ -285,11 +287,41 @@ and the window both write and read again when they come forward.
 Sums are answered 0.9 seconds after the last change, on a thread that starts with the first of them (`board/solve.rs`). `core/hand.rs` looks for equals signs, gathers the
 strokes around each, and shares them out among signs, comparing them with its own drawings of each. Their places say what is a fraction, a power or under a
 root, and of the likely readings the cheapest one that makes sense counts; if none does, nothing is written. Where Windows has handwriting installed, `platform/ink.rs`
-adds its opinion on single signs, with a fifth of the weight. `core/maths.rs` works out all lines of a page together, as letters may have their value in another.
+adds its opinion on single signs, with a fifth of the weight. `core/maths.rs` works out all lines of a page together, as letters may have their value in another. Below it, `read` makes a tree of a line, `algebra` reckons
+with exact numbers and letters, `solve` finds what the unknowns are, `calculus` slopes, areas, sums and limits, `show` writes the answer down and `graph` chooses
+what part of a curve to show. An answer that cannot be exact begins with ≈, and one that cannot be trusted is left out.
+A sum that is false costs a little more, as people rarely write one.
+
+`core/hand/learn.rs` learns from corrections. The text somebody typed is shared out among the strokes of the line, in the order they were written, and if that fits
+well enough, each letter and digit is kept as it was drawn, six ways for one sign at most. They are compared like the drawings the program comes with, and something
+very close to them makes everything else less likely. If it does not fit, only the line itself is remembered. A sample that was learned as another sign goes when it is put right.
+
+`core/maths/steps.rs` writes down the way to an answer. It has rules of its own and does not ask `solve`, so a test asks
+every step by itself and expects the same answer. What has no way worth showing has no button for it. An answer
+with more than one line is one that shows its steps, and it goes on doing so when the line changes.
+
 `core/sums.rs` puts the answers on the page: an answer is a text with the number of its line in `of`. It goes when the line does, is no step of its own for undo, and
 does not come back once somebody has removed it.
 
 A bar from before there was a whiteboard gets its island once. `board` in the settings of the bar remembers that, so taken off, it stays off.
+
+## Lights
+
+`core/light.rs` knows the effects and the words of the hardware, `core/light/paint.rs` what each effect looks like, and `platform/lights.rs`
+speaks to the devices.
+
+- A colour depends on nothing but the moment and the place of the lamp. Nothing is remembered from one picture to the next, so all devices show
+  the same picture without talking to each other, and any effect can be tested by looking at any moment.
+- What looks like chance is a number worked out from the lamp and the time. Clouds are such numbers with soft slopes between them; northern
+  lights, lava and the dust of the galaxy are made of them.
+- What an effect needs to know comes in a `Feel`: the bands of the sound, beats, keys, the screen, the hour, the weather. Only what is asked for
+  is looked at.
+- More than three flashes in a second can harm people. A test plays 20 seconds of every effect at four speeds and counts.
+- For “With every key” the keyboard hook writes down when a key went down, for the last 16 of them, and only while that effect is on. The
+  lights never learn which key it was, and the rings appear in places picked by chance: seen from across the room they give nothing away.
+- Every driver has a thread that sleeps when nothing moves. Without music or typing it looks up a few times a second and sends nothing.
+- The lamps in the settings are dots of the compositor that get a new colour 20 times a second. Nothing is painted for that, and it ends when the
+  page is gone.
 
 ## Uninstalling
 
@@ -337,6 +369,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `connections.json` | the connections you keep, without passwords |
 | `whiteboard-pages.json`, `whiteboard.json` | the pages of the whiteboard, and what it draws with |
+| `whiteboard-hand.json` | what the whiteboard has learned about your handwriting; without it, it starts anew |
 | `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |

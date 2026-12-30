@@ -4,7 +4,7 @@ use crate::color::{rgb, Color};
 use crate::{rect, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub type P = (f32, f32);
 
@@ -21,10 +21,17 @@ pub enum Tool {
     Arrow,
     Box,
     Ellipse,
+    Triangle,
+    Diamond,
     Text,
+    /// Text on a coloured card.
+    Note,
+    /// Points at something, and leaves nothing behind.
+    Laser,
 }
 impl Tool {
-    pub const ALL: [Tool; 10] = [Tool::Select, Tool::Hand, Tool::Pen, Tool::Marker, Tool::Eraser, Tool::Line, Tool::Arrow, Tool::Box, Tool::Ellipse, Tool::Text];
+    pub const ALL: [Tool; 14] =
+        [Tool::Select, Tool::Hand, Tool::Pen, Tool::Marker, Tool::Eraser, Tool::Laser, Tool::Line, Tool::Arrow, Tool::Box, Tool::Ellipse, Tool::Triangle, Tool::Diamond, Tool::Text, Tool::Note];
     /// The key that takes it.
     pub fn key(self) -> char {
         match self {
@@ -37,8 +44,34 @@ impl Tool {
             Tool::Arrow => 'A',
             Tool::Box => 'R',
             Tool::Ellipse => 'O',
+            Tool::Triangle => 'G',
+            Tool::Diamond => 'D',
             Tool::Text => 'T',
+            Tool::Note => 'N',
+            Tool::Laser => 'K',
         }
+    }
+    /// Whether it draws a shape from one corner to the other that has something inside.
+    pub fn closed(self) -> bool {
+        matches!(self, Tool::Box | Tool::Ellipse | Tool::Triangle | Tool::Diamond)
+    }
+}
+
+/// How a line is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Style {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+    /// It shines like a neon sign.
+    Glow,
+}
+impl Style {
+    pub const ALL: [Style; 4] = [Style::Solid, Style::Dashed, Style::Dotted, Style::Glow];
+    fn plain(&self) -> bool {
+        *self == Style::Solid
     }
 }
 
@@ -50,9 +83,13 @@ pub enum Paper {
     Dots,
     Grid,
     Lines,
+    /// Squares with two axes and their numbers.
+    Axes,
+    /// Five lines, and five lines, for music.
+    Staves,
 }
 impl Paper {
-    pub const ALL: [Paper; 4] = [Paper::Blank, Paper::Dots, Paper::Grid, Paper::Lines];
+    pub const ALL: [Paper; 6] = [Paper::Blank, Paper::Dots, Paper::Grid, Paper::Lines, Paper::Axes, Paper::Staves];
 }
 
 /// What the board is made of.
@@ -98,6 +135,15 @@ pub fn ink(n: u8, dark: bool) -> Color {
         c
     }
 }
+/// The paper of a note in that colour. What is written on it is always dark.
+pub fn card(n: u8) -> Color {
+    match n {
+        0 => rgb(0xffe58a),
+        n => ink(n, false).mix(Color::WHITE, 0.6),
+    }
+}
+/// Between the text of a note and its edge.
+pub const CARD: f32 = 14.0;
 pub const WIDTHS: [f32; 5] = [2.0, 4.0, 7.0, 12.0, 20.0];
 /// How much wider the highlighter is than the pen, and how much of what is below shows through.
 pub const MARKER: f32 = 4.0;
@@ -116,6 +162,7 @@ pub struct Options {
     pub ink: u8,
     /// One of `WIDTHS`.
     pub width: u8,
+    pub style: Style,
     pub paper: Paper,
     pub ground: Ground,
     /// Boxes and ellipses are filled.
@@ -129,7 +176,7 @@ pub struct Options {
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { tool: Tool::Pen, ink: 0, width: 1, paper: Paper::Dots, ground: Ground::White, fill: false, steady: true, neat: false, maths: true }
+        Self { tool: Tool::Pen, ink: 0, width: 1, style: Style::Solid, paper: Paper::Dots, ground: Ground::White, fill: false, steady: true, neat: false, maths: true }
     }
 }
 impl Options {
@@ -153,11 +200,24 @@ pub enum Shape {
     Arrow(P, P),
     Box(P, P),
     Ellipse(P, P),
+    Triangle(P, P),
+    Diamond(P, P),
+    /// Filled, it is a note on a card.
     Text {
         at: P,
         text: String,
         /// How much room it takes, as it was measured.
         size: P,
+    },
+    /// What a formula looks like. Places in it go from 0 to 1.
+    Graph {
+        at: P,
+        size: P,
+        x: P,
+        y: P,
+        lines: Vec<Vec<P>>,
+        marks: Vec<P>,
+        name: String,
     },
 }
 
@@ -167,6 +227,8 @@ pub struct Item {
     pub width: f32,
     #[serde(default)]
     pub fill: bool,
+    #[serde(default, skip_serializing_if = "Style::plain")]
+    pub style: Style,
     pub shape: Shape,
     /// The line of maths this is the answer to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -229,7 +291,34 @@ pub fn head(a: P, b: P, width: f32) -> [P; 2] {
     [turn(0.5), turn(-0.5)]
 }
 
+/// The corners of a triangle or a diamond in that box.
+pub fn edges(s: &Shape) -> Option<Vec<P>> {
+    let r = match s {
+        Shape::Triangle(a, b) | Shape::Diamond(a, b) => between(*a, *b),
+        _ => return None,
+    };
+    Some(match s {
+        Shape::Triangle(..) => vec![(r.cx(), r.y), (r.right(), r.bottom()), (r.x, r.bottom())],
+        _ => vec![(r.cx(), r.y), (r.right(), r.cy()), (r.cx(), r.bottom()), (r.x, r.cy())],
+    })
+}
+/// Whether a place lies within these corners.
+fn inside(p: P, v: &[P]) -> bool {
+    let cross = |i: usize| {
+        let (a, b) = (v[i], v[(i + 1) % v.len()]);
+        (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0
+    };
+    (0..v.len()).filter(|i| cross(*i)).count() % 2 == 1
+}
+
 impl Item {
+    /// How far its light reaches.
+    pub fn halo(&self) -> f32 {
+        match (&self.shape, self.style) {
+            (Shape::Text { .. } | Shape::Graph { .. } | Shape::Marker(_), _) | (_, Style::Solid | Style::Dashed | Style::Dotted) => 0.0,
+            _ => 6.0 + self.width * 1.6,
+        }
+    }
     /// How wide its line really is.
     pub fn thick(&self) -> f32 {
         match self.shape {
@@ -241,14 +330,15 @@ impl Item {
     pub fn bounds(&self) -> Rect {
         let r = match &self.shape {
             Shape::Pen(v) | Shape::Marker(v) => around(v),
-            Shape::Line(a, b) | Shape::Box(a, b) | Shape::Ellipse(a, b) => between(*a, *b),
+            Shape::Line(a, b) | Shape::Box(a, b) | Shape::Ellipse(a, b) | Shape::Triangle(a, b) | Shape::Diamond(a, b) => between(*a, *b),
             Shape::Arrow(a, b) => {
                 let [h, k] = head(*a, *b, self.width);
                 around(&[*a, *b, h, k])
             }
-            Shape::Text { at, size, .. } => return rect(at.0, at.1, size.0, size.1),
+            Shape::Text { at, size, .. } => return grow(rect(at.0, at.1, size.0, size.1), if self.fill { CARD } else { 0.0 }),
+            Shape::Graph { at, size, .. } => return rect(at.0, at.1, size.0, size.1),
         };
-        grow(r, self.thick() / 2.0)
+        grow(r, self.thick() / 2.0 + self.halo())
     }
     /// Whether it is no further from `p` than `r`.
     pub fn near(&self, p: P, r: f32) -> bool {
@@ -267,11 +357,15 @@ impl Item {
                 let inside = q.w > 0.0 && q.h > 0.0 && ((p.0 - q.cx()) / (q.w / 2.0)).powi(2) + ((p.1 - q.cy()) / (q.h / 2.0)).powi(2) <= 1.0;
                 self.fill && inside || along(&oval(q).collect::<Vec<_>>())
             }
-            Shape::Text { .. } => grow(self.bounds(), r).contains(p.0, p.1),
+            Shape::Triangle(..) | Shape::Diamond(..) => {
+                let c = edges(&self.shape).unwrap_or_default();
+                self.fill && inside(p, &c) || (0..c.len()).any(|i| off(p, c[i], c[(i + 1) % c.len()]) <= r)
+            }
+            Shape::Text { .. } | Shape::Graph { .. } => grow(self.bounds(), r).contains(p.0, p.1),
         }
     }
-    pub fn moved(&self, by: P) -> Item {
-        let go = |p: P| (p.0 + by.0, p.1 + by.1);
+    /// The same with every place somewhere else.
+    fn placed(&self, go: impl Fn(P) -> P) -> Item {
         let all = |v: &[P]| v.iter().map(|p| go(*p)).collect();
         let shape = match &self.shape {
             Shape::Pen(v) => Shape::Pen(all(v)),
@@ -280,9 +374,35 @@ impl Item {
             Shape::Arrow(a, b) => Shape::Arrow(go(*a), go(*b)),
             Shape::Box(a, b) => Shape::Box(go(*a), go(*b)),
             Shape::Ellipse(a, b) => Shape::Ellipse(go(*a), go(*b)),
+            Shape::Triangle(a, b) => Shape::Triangle(go(*a), go(*b)),
+            Shape::Diamond(a, b) => Shape::Diamond(go(*a), go(*b)),
             Shape::Text { at, text, size } => Shape::Text { at: go(*at), text: text.clone(), size: *size },
+            Shape::Graph { at, size, x, y, lines, marks, name } => {
+                let (a, b) = (go(*at), go((at.0 + size.0, at.1 + size.1)));
+                Shape::Graph { at: a, size: (b.0 - a.0, b.1 - a.1), x: *x, y: *y, lines: lines.clone(), marks: marks.clone(), name: name.clone() }
+            }
         };
         Item { shape, ..self.clone() }
+    }
+    pub fn moved(&self, by: P) -> Item {
+        self.placed(|p| (p.0 + by.0, p.1 + by.1))
+    }
+    /// As large as if the box `from` had become the box `to`. Letters keep their form, and lines their width.
+    pub fn scaled(&self, from: Rect, to: Rect) -> Item {
+        let k = (to.w / from.w.max(1e-3), to.h / from.h.max(1e-3));
+        let go = |p: P| (to.x + (p.0 - from.x) * k.0, to.y + (p.1 - from.y) * k.1);
+        let mut i = self.placed(|p| tidy(go(p)));
+        if let Shape::Text { size, .. } = &mut i.shape {
+            let k = k.0.min(k.1);
+            let width = ((text_size(self.width) * k - text_size(0.0)) / 3.0).clamp(0.1, 180.0);
+            let k = text_size(width) / text_size(self.width);
+            (*size, i.width) = ((size.0 * k, size.1 * k), width);
+        }
+        i
+    }
+    /// Whether it only makes sense with its sides as they are to each other.
+    pub fn stiff(&self) -> bool {
+        matches!(self.shape, Shape::Text { .. })
     }
     /// A file may say anything; what cannot be painted must not get here.
     fn sound(&self) -> bool {
@@ -290,8 +410,12 @@ impl Item {
         (0.1..=200.0).contains(&self.width)
             && match &self.shape {
                 Shape::Pen(v) | Shape::Marker(v) => !v.is_empty() && v.iter().all(ok),
-                Shape::Line(a, b) | Shape::Arrow(a, b) | Shape::Box(a, b) | Shape::Ellipse(a, b) => ok(a) && ok(b),
+                Shape::Line(a, b) | Shape::Arrow(a, b) | Shape::Box(a, b) | Shape::Ellipse(a, b) | Shape::Triangle(a, b) | Shape::Diamond(a, b) => ok(a) && ok(b),
                 Shape::Text { at, text, size } => ok(at) && ok(size) && !text.trim().is_empty(),
+                Shape::Graph { at, size, x, y, lines, marks, .. } => {
+                    let part = |p: &P| (-0.1..=1.1).contains(&p.0) && (-0.1..=1.1).contains(&p.1);
+                    ok(at) && ok(size) && size.0 > 1.0 && size.1 > 1.0 && x.0 < x.1 && y.0 < y.1 && x.1 - x.0 < 1e9 && y.1 - y.0 < 1e9 && lines.iter().flatten().chain(marks).all(part)
+                }
             }
     }
 }
@@ -303,11 +427,11 @@ pub struct Thing {
     pub b: Rect,
 }
 impl Thing {
-    pub fn new(item: Item) -> Rc<Thing> {
-        Rc::new(Thing { b: item.bounds(), item })
+    pub fn new(item: Item) -> Arc<Thing> {
+        Arc::new(Thing { b: item.bounds(), item })
     }
 }
-type Things = Vec<Rc<Thing>>;
+type Things = Vec<Arc<Thing>>;
 
 /// How many steps back there are.
 const STEPS: usize = 200;
@@ -332,7 +456,7 @@ pub struct Page {
 impl Page {
     /// Another number whenever something on it is different.
     pub fn mark_of(&self) -> usize {
-        self.things.iter().fold(self.things.len(), |h, t| (h.rotate_left(5) ^ Rc::as_ptr(t) as usize ^ t.b.x.to_bits() as usize).wrapping_mul(0x9e37_79b9))
+        self.things.iter().fold(self.things.len(), |h, t| (h.rotate_left(5) ^ Arc::as_ptr(t) as usize ^ t.b.x.to_bits() as usize).wrapping_mul(0x9e37_79b9))
     }
     pub fn zoom(&self) -> f32 {
         1.1f32.powi(self.level)
@@ -415,6 +539,10 @@ impl Page {
     /// Take away what the eraser touches on its way. Says where something is gone. With `first`, it can be undone up to here.
     pub fn erase(&mut self, a: P, b: P, r: f32, first: bool) -> Option<Rect> {
         let way = grow(between(a, b), r);
+        // Most of the time there is nothing in the way, and nothing to copy.
+        if !self.things.iter().any(|t| meet(t.b, way)) {
+            return None;
+        }
         let n = ((dist(a, b) / r.max(0.5)).ceil() as usize).clamp(1, 400);
         let at = |i: usize| (a.0 + (b.0 - a.0) * i as f32 / n as f32, a.1 + (b.1 - a.1) * i as f32 / n as f32);
         let hit = |t: &Thing| meet(t.b, way) && (0..=n).any(|i| t.item.near(at(i), r));
@@ -434,6 +562,27 @@ impl Page {
             }
         }
     }
+    /// Put these in their places instead of what is there.
+    pub fn set(&mut self, these: Vec<(usize, Item)>) {
+        for (i, new) in these {
+            if let Some(t) = self.things.get_mut(i) {
+                *t = Thing::new(new);
+            }
+        }
+    }
+    /// Lay them over all others, or under them. Says which they are then.
+    pub fn raise(&mut self, which: &[usize], up: bool) -> Vec<usize> {
+        let (these, rest): (Vec<_>, Vec<_>) = self.things.iter().cloned().enumerate().partition(|(i, _)| which.contains(i));
+        let (these, rest) = (these.into_iter().map(|t| t.1), rest.into_iter().map(|t| t.1));
+        let n = these.len();
+        let new: Things = if up { rest.chain(these).collect() } else { these.chain(rest).collect() };
+        if self.things.iter().zip(&new).any(|(a, b)| !Arc::ptr_eq(a, b)) {
+            self.mark();
+            self.things = new;
+        }
+        let from = if up { self.things.len() - n } else { 0 };
+        (from..from + n).collect()
+    }
     pub fn remove(&mut self, which: &[usize]) {
         if !which.is_empty() {
             self.mark();
@@ -446,7 +595,12 @@ impl Page {
     }
     /// Put copies on top, a little aside. Says which they are.
     pub fn double(&mut self, which: &[usize], by: P) -> Vec<usize> {
-        let new: Things = which.iter().filter_map(|i| self.things.get(*i)).map(|t| Thing::new(Item { of: None, ..t.item.moved(by) })).collect();
+        let these: Things = which.iter().filter_map(|i| self.things.get(*i)).cloned().collect();
+        self.put(&these, by)
+    }
+    /// The same with things from anywhere.
+    pub fn put(&mut self, these: &[Arc<Thing>], by: P) -> Vec<usize> {
+        let new: Things = these.iter().map(|t| Thing::new(Item { of: None, ..t.item.moved(by) })).collect();
         if new.is_empty() {
             return vec![];
         }
@@ -548,10 +702,91 @@ pub fn step(zoom: f32) -> f32 {
     }
     s
 }
+/// Fewer parts that cover the same, where two of them together are hardly more than each alone. Never more than a dozen.
+pub fn merged(mut all: Vec<Rect>) -> Vec<Rect> {
+    let area = |r: &Rect| r.w * r.h;
+    let mut i = 0;
+    while i < all.len() {
+        let near = (i + 1..all.len()).find(|j| area(&join(all[i], all[*j])) <= 1.15 * (area(&all[i]) + area(&all[*j])));
+        match near {
+            Some(j) => {
+                let other = all.swap_remove(j);
+                all[i] = join(all[i], other);
+                // It may touch one now that was looked at before.
+                i = 0;
+            }
+            None => i += 1,
+        }
+    }
+    if all.len() > 12 {
+        all = all.into_iter().reduce(join).into_iter().collect();
+    }
+    all
+}
+/// What is uncovered at the edges of a window when everything in it moves by `d`.
+pub fn uncovered((w, h): P, d: P) -> Vec<Rect> {
+    let side = |d: f32, len: f32| if d > 0.0 { (0.0, d.min(len)) } else { ((len + d).max(0.0), (-d).min(len)) };
+    let (x, y) = (side(d.0, w), side(d.1, h));
+    [rect(x.0, 0.0, x.1, h), rect(0.0, y.0, w, y.1)].into_iter().filter(|r| r.w > 0.0 && r.h > 0.0).collect()
+}
+/// Where the axes cross on the paper that has some.
+pub const CROSS: P = (640.0, 384.0);
+/// Numbers to write along an axis from `a` to `b`, about `n` of them, and how many places they need.
+pub fn ticks(a: f32, b: f32, n: f32) -> (Vec<f32>, usize) {
+    let rough = ((b - a) / n.max(1.0)).max(1e-6);
+    let ten = 10f32.powi(rough.log10().floor() as i32);
+    let s = [1.0, 2.0, 5.0, 10.0].map(|k| k * ten).into_iter().find(|s| *s >= rough * 0.999).unwrap_or(10.0 * ten);
+    let places = (-(s.log10() + 1e-4).floor()).max(0.0) as usize;
+    let (first, last) = ((a / s - 1e-3).ceil() as i64, (b / s + 1e-3).floor() as i64);
+    ((first..=last.min(first + 60)).map(|i| i as f32 * s).collect(), places)
+}
+/// The box after one of its edges or corners was pulled. `grip`: which, from -1 to 1 in both directions. With `keep`, its sides stay as they
+/// are to each other. It never turns over, and nothing gets smaller than `least`.
+pub fn pulled(r: Rect, grip: (i8, i8), by: P, keep: bool, least: f32) -> Rect {
+    let side = |g: i8, len: f32, by: f32| (len + g as f32 * by).max(least.min(len));
+    let (mut w, mut h) = (side(grip.0, r.w, by.0), side(grip.1, r.h, by.1));
+    if keep {
+        let k = match (grip.0 != 0, grip.1 != 0) {
+            (true, false) => w / r.w.max(1e-3),
+            (false, true) => h / r.h.max(1e-3),
+            _ => (w / r.w.max(1e-3)).max(h / r.h.max(1e-3)),
+        };
+        (w, h) = (r.w * k, r.h * k);
+    }
+    rect(if grip.0 < 0 { r.right() - w } else { r.x }, if grip.1 < 0 { r.bottom() - h } else { r.y }, w, h)
+}
 /// Full precision would only make the file larger.
 pub fn tidy(p: P) -> P {
     let r = |v: f32| (v * 8.0).round() / 8.0;
     (r(p.0), r(p.1))
+}
+/// A line without the points that say nothing: where it goes straight on, every second or third is enough. Bends keep all of theirs.
+/// `zoom`: how near the board was when it was drawn.
+pub fn slim(v: &[P], zoom: f32) -> Vec<P> {
+    let mut v = v.to_vec();
+    for far in [7.0, 14.0].map(|f| f / zoom.max(0.1)) {
+        if v.len() < 6 {
+            break;
+        }
+        let bend = |i: usize| {
+            let (a, b, c) = (v[i - 1], v[i], v[i + 1]);
+            let (p, q) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+            (p.0 * q.1 - p.1 * q.0).abs().atan2(p.0 * q.0 + p.1 * q.1)
+        };
+        let calm: Vec<bool> = (0..v.len()).map(|i| i > 0 && i + 1 < v.len() && bend(i) < 0.13).collect();
+        let mut out = vec![v[0], v[1]];
+        let mut dropped = false;
+        for i in 2..v.len() - 2 {
+            let gone = !dropped && calm[i - 1] && calm[i] && calm[i + 1] && dist(v[i - 1], v[i + 1]) < far;
+            if !gone {
+                out.push(v[i]);
+            }
+            dropped = gone;
+        }
+        out.extend(&v[v.len() - 2..]);
+        v = out;
+    }
+    v
 }
 /// The end of a line from `a` that is level, upright or halfway between.
 pub fn straight(a: P, b: P) -> P {
@@ -567,7 +802,7 @@ pub fn even(a: P, b: P) -> P {
     (a.0 + s.copysign(dx), a.1 + s.copysign(dy))
 }
 
-/// What somebody wanted to draw: a line, a box or an ellipse. Nothing if it looks like none of them.
+/// What somebody wanted to draw: a line, a box, an ellipse, a triangle or a diamond. Nothing if it looks like none of them.
 pub fn recognise(v: &[P]) -> Option<Shape> {
     let (first, last) = (*v.first()?, *v.last()?);
     let r = around(v);
@@ -601,18 +836,21 @@ pub fn recognise(v: &[P]) -> Option<Shape> {
     if chord > size * 0.28 || r.w < 14.0 || r.h < 14.0 {
         return None;
     }
-    let c = corners(r);
-    let error = |f: &dyn Fn(P) -> f32| v.iter().map(|p| f(*p)).sum::<f32>() / v.len() as f32 / size;
-    let from_box = error(&|p| (0..4).map(|i| off(p, c[i], c[(i + 1) % 4])).fold(f32::MAX, f32::min));
-    let o: Vec<P> = oval(r).collect();
-    let from_oval = error(&|p| o.windows(2).map(|w| off(p, w[0], w[1])).fold(f32::MAX, f32::min));
-    // Somebody who only drew three sides of it did not mean the whole.
-    let whole = o.iter().all(|q| v.iter().any(|p| dist(*p, *q) < size * 0.24));
-    if !whole || from_box.min(from_oval) > 0.036 {
-        return None;
-    }
     let (a, b) = ((r.x, r.y), (r.right(), r.bottom()));
-    Some(if from_box < from_oval { Shape::Box(a, b) } else { Shape::Ellipse(a, b) })
+    let round = |c: Vec<P>| (0..=c.len()).map(|i| c[i % c.len()]).collect::<Vec<P>>();
+    // Points along the edges, near which there has to be something. Who only drew three sides of a box did not mean the whole.
+    let along = |c: &[P]| c.windows(2).flat_map(|w| (0..12).map(move |i| i as f32 / 12.0).map(move |t| (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t))).collect::<Vec<P>>();
+    let all = [
+        (Shape::Box(a, b), round(corners(r).to_vec()), (0.036, 0.24)),
+        (Shape::Ellipse(a, b), oval(r).collect(), (0.036, 0.24)),
+        (Shape::Triangle(a, b), round(edges(&Shape::Triangle(a, b)).unwrap_or_default()), (0.026, 0.13)),
+        (Shape::Diamond(a, b), round(edges(&Shape::Diamond(a, b)).unwrap_or_default()), (0.026, 0.13)),
+    ];
+    let error = |c: &[P]| v.iter().map(|p| c.windows(2).map(|w| off(*p, w[0], w[1])).fold(f32::MAX, f32::min)).sum::<f32>() / v.len() as f32 / size;
+    let best = all.into_iter().map(|(s, c, most)| (error(&c), s, c, most)).min_by(|p, q| p.0.total_cmp(&q.0))?;
+    let points = if matches!(best.1, Shape::Ellipse(..)) { best.2.clone() } else { along(&best.2) };
+    let whole = points.iter().all(|q| v.iter().any(|p| dist(*p, *q) < size * (best.3).1));
+    (whole && best.0 <= (best.3).0).then_some(best.1)
 }
 
 /// The line and the column of a place in a text of several lines.
@@ -635,7 +873,7 @@ mod tests {
     use super::*;
 
     fn item(shape: Shape) -> Item {
-        Item { ink: 1, width: 4.0, fill: false, shape, of: None }
+        Item { ink: 1, width: 4.0, fill: false, style: Style::Solid, shape, of: None }
     }
     /// A hand that is not quite steady.
     fn drawn(f: impl Fn(f32) -> P, wobble: f32) -> Vec<P> {
@@ -673,7 +911,7 @@ mod tests {
         let circle = |t: f32| (100.0 + 80.0 * (t * 6.6).cos(), 100.0 + 80.0 * (t * 6.6).sin());
         assert!(matches!(s(drawn(circle, 3.0)), Some(Shape::Ellipse(..))));
         assert!(matches!(s(drawn(|t| (200.0 * (t * 6.1).cos(), 60.0 * (t * 6.1).sin()), 3.0)), Some(Shape::Ellipse(..))));
-        // Writing, a wave, a triangle, three sides of a box and a dot stay as they are.
+        // Writing, a wave, three sides of a box and a dot stay as they are.
         assert_eq!(s(drawn(|t| (t * 300.0, (t * 30.0).sin() * 40.0), 0.0)), None);
         assert_eq!(s(drawn(|t| (100.0 * (t * 25.0).sin(), 60.0 * (t * 17.0).cos()), 0.0)), None);
         let triangle = |t: f32| {
@@ -685,10 +923,102 @@ mod tests {
                 ((1.0 - t) * 300.0, (t - 0.66) * 588.0)
             }
         };
-        assert_eq!(s(drawn(triangle, 1.0)), None);
+        assert!(matches!(s(drawn(triangle, 1.0)), Some(Shape::Triangle(..))));
         assert_eq!(s(drawn(|t| around_box(200.0, 200.0)(t * 0.74), 1.0)), None);
         assert_eq!(s(vec![(5.0, 5.0), (8.0, 9.0)]), None);
         assert_eq!(s(vec![]), None);
+    }
+    #[test]
+    fn triangles_and_diamonds_are_known_too() {
+        let path = |c: Vec<P>| {
+            drawn(
+                move |t| {
+                    let at = t * c.len() as f32;
+                    let i = (at as usize).min(c.len() - 1);
+                    let (a, b, k) = (c[i], c[(i + 1) % c.len()], at - i as f32);
+                    (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k)
+                },
+                2.0,
+            )
+        };
+        let (a, b) = ((10.0, 20.0), (210.0, 190.0));
+        for s in [Shape::Triangle(a, b), Shape::Diamond(a, b)] {
+            let got = recognise(&path(edges(&s).unwrap()));
+            assert!(matches!((&s, &got), (Shape::Triangle(..), Some(Shape::Triangle(..))) | (Shape::Diamond(..), Some(Shape::Diamond(..)))), "{s:?}: {got:?}");
+        }
+        // Inside counts only when there is something in it.
+        let t = item(Shape::Triangle(a, b));
+        assert!(!t.near((110.0, 150.0), 1.0) && Item { fill: true, ..t.clone() }.near((110.0, 150.0), 1.0) && !Item { fill: true, ..t }.near((20.0, 40.0), 1.0));
+    }
+    #[test]
+    fn a_line_with_fewer_points_looks_the_same() {
+        let v: Vec<P> = (0..400).map(|i| i as f32 * 0.03).map(|t| (t * 60.0, (t * 2.0).sin() * 50.0)).chain([(730.0, 0.0), (735.0, 40.0), (740.0, 80.0), (745.0, 120.0)]).collect();
+        let w = slim(&v, 1.0);
+        assert!(w.len() * 2 < v.len() && w[0] == v[0] && w.last() == v.last(), "{} of {}", w.len(), v.len());
+        assert!(v.iter().all(|p| w.windows(2).any(|q| off(*p, q[0], q[1]) < 0.35)));
+        // Corners keep all they have.
+        let c: Vec<P> = (0..20).map(|i| (i as f32 * 3.0, 0.0)).chain((0..20).map(|i| (57.0, i as f32 * 3.0 + 3.0))).collect();
+        let d = slim(&c, 1.0);
+        assert!([(54.0, 0.0), (57.0, 0.0), (57.0, 3.0)].iter().all(|p| d.contains(p)));
+        assert_eq!(slim(&[(1.0, 2.0)], 1.0), [(1.0, 2.0)]);
+        // From nearby, less may be left out.
+        assert!(slim(&v, 4.0).len() > w.len());
+    }
+    #[test]
+    fn things_can_be_made_larger() {
+        let text = Item { width: 4.0, ..item(Shape::Text { at: (100.0, 50.0), text: "a".into(), size: (40.0, 30.0) }) };
+        let (from, to) = (rect(100.0, 50.0, 100.0, 60.0), rect(100.0, 50.0, 200.0, 120.0));
+        let t = text.scaled(from, to);
+        assert!((text_size(t.width) - 48.0).abs() < 0.01 && matches!(t.shape, Shape::Text { size: (80.0, 60.0), at: (100.0, 50.0), .. }), "{t:?}");
+        assert_eq!(item(Shape::Line((150.0, 80.0), (200.0, 110.0))).scaled(from, to).shape, Shape::Line((200.0, 110.0), (300.0, 170.0)));
+        // A line that is level has no height to be made larger.
+        let flat = rect(0.0, 10.0, 50.0, 0.0);
+        assert!(item(Shape::Line((0.0, 10.0), (50.0, 10.0))).scaled(flat, rect(0.0, 10.0, 90.0, 0.0)).sound());
+    }
+    #[test]
+    fn a_frame_is_pulled_at_its_edges_and_corners() {
+        let r = rect(100.0, 100.0, 80.0, 40.0);
+        assert_eq!(pulled(r, (1, 1), (20.0, 10.0), false, 8.0), rect(100.0, 100.0, 100.0, 50.0));
+        assert_eq!(pulled(r, (-1, 0), (20.0, 99.0), false, 8.0), rect(120.0, 100.0, 60.0, 40.0));
+        assert_eq!(pulled(r, (1, 1), (80.0, 0.0), true, 8.0), rect(100.0, 100.0, 160.0, 80.0));
+        assert_eq!(pulled(r, (-1, -1), (0.0, -40.0), true, 8.0), rect(20.0, 60.0, 160.0, 80.0));
+        // Past the other side it stays small.
+        assert_eq!(pulled(r, (1, 1), (-500.0, -500.0), false, 8.0), rect(100.0, 100.0, 8.0, 8.0));
+    }
+    #[test]
+    fn axes_get_round_numbers() {
+        assert_eq!(ticks(-5.0, 5.0, 5.0), (vec![-4.0, -2.0, 0.0, 2.0, 4.0], 0));
+        assert_eq!(ticks(0.0, 1.0, 5.0).1, 1);
+        let (v, n) = ticks(-0.013, 0.021, 4.0);
+        assert!(n == 2 && v.len() == 4 && (v[3] - 0.02).abs() < 1e-6, "{v:?} {n}");
+        assert_eq!(ticks(0.0, 40.0, 4.0), (vec![0.0, 10.0, 20.0, 30.0, 40.0], 0));
+    }
+    #[test]
+    fn things_can_be_laid_over_and_under_others() {
+        let mut p = Page::default();
+        (0..4).for_each(|i| p.add(item(Shape::Line((i as f32, 0.0), (i as f32, 9.0)))));
+        let order = |p: &Page| p.things.iter().map(|t| if let Shape::Line(a, _) = t.item.shape { a.0 as i32 } else { -1 }).collect::<Vec<_>>();
+        assert_eq!((p.raise(&[0, 2], true), order(&p)), (vec![2, 3], vec![1, 3, 0, 2]));
+        assert_eq!((p.raise(&[3], false), order(&p)), (vec![0], vec![2, 1, 3, 0]));
+        // What lies there already is no step.
+        let n = p.past.len();
+        assert!(p.raise(&[0], false) == [0] && p.past.len() == n && p.undo() && order(&p) == [1, 3, 0, 2]);
+    }
+    #[test]
+    fn parts_that_lie_on_each_other_become_one() {
+        let r = |x: f32| rect(x, 0.0, 10.0, 10.0);
+        assert_eq!(merged(vec![r(0.0), r(50.0), r(4.0), r(8.0)]), [rect(0.0, 0.0, 18.0, 10.0), r(50.0)]);
+        assert_eq!(merged(vec![]), []);
+        assert_eq!(merged((0..20).map(|i| r(i as f32 * 50.0)).collect()), [rect(0.0, 0.0, 960.0, 10.0)]);
+        assert_eq!(uncovered((100.0, 50.0), (5.0, -7.0)), [rect(0.0, 0.0, 5.0, 50.0), rect(0.0, 43.0, 100.0, 7.0)]);
+        assert_eq!(uncovered((100.0, 50.0), (0.0, 200.0)), [rect(0.0, 0.0, 100.0, 50.0)]);
+    }
+    #[test]
+    fn copies_can_go_to_another_page() {
+        let (mut p, mut q) = (Page::default(), Page::default());
+        p.add(Item { of: Some(7), ..item(Shape::Line((0.0, 0.0), (9.0, 9.0))) });
+        assert_eq!(q.put(&p.things, (1.0, 2.0)), [0]);
+        assert!(q.things[0].item.shape == Shape::Line((1.0, 2.0), (10.0, 11.0)) && q.things[0].item.of.is_none() && q.undo() && q.things.is_empty());
     }
     #[test]
     fn every_step_can_be_taken_back() {

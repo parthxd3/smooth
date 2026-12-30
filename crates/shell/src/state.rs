@@ -84,9 +84,7 @@ pub enum Menu {
     When(usize),
     /// What a corner of the screen does.
     Corner(usize),
-    /// What the lights do: all of them, or those of one device.
-    Effect(Option<String>),
-    /// Looks for them that are ready.
+    /// Looks for the lights that are ready: for all of them, or for those of one device.
     Scene(Option<String>),
     /// Whether a light goes with the others.
     Light(String),
@@ -409,6 +407,8 @@ pub enum Act {
     Board(bool),
     /// What the whiteboard draws with, and on what.
     Draw(smooth_core::board::Options),
+    /// Show other effects for the lights, or for those of one device.
+    Effects(Option<String>, smooth_core::light::Family),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -572,6 +572,10 @@ pub struct State {
     pub track: Option<os::media::Track>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
+    /// The colours of the cover, for the lights.
+    pub hues: Vec<smooth_core::light::Rgb>,
+    /// Which effects the settings show, and for which lights. Nothing for those that go with the one that is on.
+    pub effects: Option<(Option<String>, smooth_core::light::Family)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
@@ -700,6 +704,11 @@ impl State {
     pub fn chips(&self) -> impl Iterator<Item = (&str, usize, &smooth_core::plug::Chip)> {
         self.plugins.iter().filter(|p| self.cfg.plugins.on.contains(&p.id)).flat_map(|p| p.island.iter().enumerate().map(|(n, c)| (p.id.as_str(), n, c)))
     }
+    /// The sky and the sun where the user lives, for the lights.
+    pub fn outside(&self) -> smooth_core::light::Outside {
+        let usual = smooth_core::light::Outside::default();
+        self.weather.as_ref().map_or(usual.clone(), |w| smooth_core::light::Outside { sky: w.sky, day: w.day, sun: w.sun.map_or(usual.sun, |(rise, set)| (rise as f32, set as f32)) })
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -726,6 +735,8 @@ impl State {
             track: None,
             players: vec![],
             cover: None,
+            hues: vec![],
+            effects: None,
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,

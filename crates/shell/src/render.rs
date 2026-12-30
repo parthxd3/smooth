@@ -304,6 +304,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "welcome2" => What::Welcome(2),
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),
+            // The effects of one family: `lights-music`.
+            Some(("lights", f)) => {
+                let family = smooth_core::light::Family::ALL.into_iter().find(|x| format!("{x:?}").to_lowercase() == f)?;
+                st.cfg.lights.all = Default::default();
+                st.cfg.lights.all.turn_to(*family.effects().last()?);
+                What::Settings(Page::Lights)
+            }
             Some(("widget", i)) => What::Widget(island(i)?),
             Some(("desk", "weather-unset")) => {
                 st.weather = None;
@@ -746,7 +753,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         };
         let l = &mut st.cfg.lights;
         l.on = true;
-        l.all.take(&smooth_core::light::SCENES[2]);
+        l.all.take(&smooth_core::light::SCENES[10]);
         l.alone.push("openrgb-ram".into());
         l.own.insert("card".into(), smooth_core::config::Lamps { brightness: 60, ..Default::default() });
     }
@@ -833,4 +840,96 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
     st
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surface::{Cx, Surface};
+    use smooth_compose::parts::Lens;
+    use smooth_compose::{Backdrop, GlassStyle};
+    use smooth_motion::Motion;
+    use windows::core::{w, Interface};
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    /// In a real window, for a few seconds: what the moving lamps in the settings cost. With `SMOOTH_PICTURES` two
+    /// pictures of the window are kept in that folder.
+    /// `cargo test -p smooth-shell -- --ignored the_lamps_move --nocapture`
+    #[test]
+    #[ignore = "shows a window"]
+    fn the_lamps_move() {
+        let used = || {
+            let (mut a, mut b, mut k, mut u) = Default::default();
+            unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u).unwrap() };
+            [k, u].map(|t| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64).iter().sum::<u64>() as f64 / 1e7
+        };
+        const W: i32 = 900;
+        const H: i32 = 660;
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+            let _queue =
+                CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })
+                    .unwrap();
+            let gfx = Gfx::new().unwrap();
+            let st = demo(true, None, None);
+            let h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, w!("Static"), w!(""), WS_POPUP, 60, 60, W, H, None, None, None, None).unwrap();
+            let target = gfx.compositor.cast::<ICompositorDesktopInterop>().unwrap().CreateDesktopWindowTarget(h, false).unwrap();
+            let root = gfx.compositor.CreateContainerVisual().unwrap();
+            target.SetRoot(&root).unwrap();
+            let lens = Lens::new(&gfx).unwrap();
+            let motion = Motion { style: smooth_motion::Style::Springy, speed: smooth_motion::Speed::Normal, reduced: false };
+            let cx = Cx { gfx: &gfx, st: &st, motion, ctx: Ctx { apps: 0, monitor: 1, w: W as f32, h: H as f32 }, scale: 1.0, lens: &lens };
+            let style = GlassStyle::new(&gfx, Backdrop::Solid, 1.0, 0.3).unwrap();
+            let mut s = Surface::new(&cx, &style, (W as f32, H as f32), &What::Settings(Page::Lights), rect(10.0, 10.0, W as f32 - 20.0, H as f32 - 20.0), (0.5, 0.5)).unwrap();
+            let back = gfx.compositor.CreateSpriteVisual().unwrap();
+            back.SetBrush(&gfx.compositor.CreateColorBrushWithColor(windows::UI::Color { A: 255, R: 0x20, G: 0x30, B: 0x40 }).unwrap()).unwrap();
+            back.SetSize(windows_numerics::Vector2 { X: W as f32, Y: H as f32 }).unwrap();
+            root.Children().unwrap().InsertAtTop(&back).unwrap();
+            root.Children().unwrap().InsertAtTop(&s.glass.root).unwrap();
+            s.glass.show().unwrap();
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 60, 60, W, H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            assert!(s.page.has_lamps());
+            let start = Instant::now();
+            // The compositor sends what was changed from inside `GetMessageW`.
+            let mut run = |from: f64, seconds: f64, moves: bool| {
+                let (t, c) = (Instant::now(), used());
+                while t.elapsed().as_secs_f64() < seconds {
+                    if moves {
+                        s.page.shine(&st, from + start.elapsed().as_secs_f64());
+                    }
+                    SetTimer(Some(h), 1, 50, None);
+                    let mut m = MSG::default();
+                    let _ = GetMessageW(&mut m, None, 0, 0);
+                    DispatchMessageW(&m);
+                }
+                (used() - c) / t.elapsed().as_secs_f64() * 100.0
+            };
+            let snap = |name: &str| {
+                let Some(dir) = std::env::var_os("SMOOTH_PICTURES") else { return };
+                let screen = GetDC(None);
+                let dc = CreateCompatibleDC(Some(screen));
+                let b = CreateCompatibleBitmap(screen, W, H);
+                let old = SelectObject(dc, b.into());
+                BitBlt(dc, 0, 0, W, H, Some(screen), 60, 60, SRCCOPY).unwrap();
+                // Nothing else that is on the screen may be on the picture.
+                let back = |(x, y): (i32, i32)| GetPixel(dc, x, y).0.to_le_bytes().iter().zip([0x20u8, 0x30, 0x40]).all(|(a, b)| a.abs_diff(b) < 4);
+                assert!([(1, 1), (W - 2, 1), (1, H - 2), (W - 2, H - 2)].into_iter().all(back), "the window is not in front");
+                SelectObject(dc, old);
+                os::image::save_png(&std::path::Path::new(&dir).join(name), &os::image::from_hbitmap(b).unwrap()).unwrap();
+                let _ = (DeleteObject(b.into()), DeleteDC(dc), ReleaseDC(None, screen));
+            };
+            run(0.0, 1.0, true);
+            snap("lamps-1.png");
+            let moving = run(0.0, 4.0, true);
+            snap("lamps-2.png");
+            let still = run(0.0, 2.0, false);
+            println!("moving: {moving:.1} % of one core, still: {still:.1} %");
+            let _ = DestroyWindow(h);
+            assert!(moving < 8.0);
+        }
+    }
 }

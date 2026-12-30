@@ -172,6 +172,43 @@ impl Wave {
     }
 }
 
+/// Dots that change their colour many times a second, without anything being painted again.
+pub struct Lamps {
+    pub visual: ShapeVisual,
+    dots: Vec<(CompositionColorBrush, Color)>,
+}
+impl Lamps {
+    /// `dots`: the middle and the radius of each. They are not to be seen before they have a colour.
+    pub fn new(gfx: &Gfx, area: (f32, f32), dots: &[(f32, f32, f32)]) -> Result<Lamps> {
+        let c = &gfx.compositor;
+        let visual = c.CreateShapeVisual()?;
+        visual.SetSize(v2(area.0, area.1))?;
+        let shapes = visual.Shapes()?;
+        let dots = dots.iter().map(|(x, y, r)| {
+            let geo = c.CreateEllipseGeometry()?;
+            geo.SetCenter(v2(*x, *y))?;
+            geo.SetRadius(v2(*r, *r))?;
+            let s = c.CreateSpriteShapeWithGeometry(&geo)?;
+            let none = Color::BLACK.alpha(0.0);
+            let b = c.CreateColorBrushWithColor(ui_color(none))?;
+            s.SetFillBrush(&b)?;
+            shapes.Append(&s)?;
+            Ok((b, none))
+        });
+        let dots = dots.collect::<Result<_>>()?;
+        Ok(Lamps { visual, dots })
+    }
+    pub fn set(&mut self, n: usize, col: Color) -> Result<()> {
+        match self.dots.get_mut(n) {
+            Some((b, was)) if *was != col => {
+                *was = col;
+                b.SetColor(ui_color(col))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A line of text too long for its place, passing by with soft edges.
 pub struct Marquee {
     pub visual: SpriteVisual,

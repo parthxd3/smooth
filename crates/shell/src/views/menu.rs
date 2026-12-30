@@ -168,17 +168,6 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 })
                 .collect()
         }
-        Menu::Effect(d) => smooth_core::light::Effect::ALL
-            .iter()
-            .map(|x| {
-                let (x, d) = (*x, d.clone());
-                let now = match &d {
-                    Some(d) => st.cfg.lights.own.get(d).map(|l| l.effect),
-                    None => Some(st.cfg.lights.all.effect),
-                };
-                i(if now == Some(x) { g::CHECK } else { NONE }, super::settings::effect_name(x), Act::Set(std::rc::Rc::new(move |c| c.lights.of(d.as_deref()).effect = x)))
-            })
-            .collect(),
         Menu::Scene(d) => {
             let now = match d {
                 Some(d) => st.cfg.lights.own.get(d),

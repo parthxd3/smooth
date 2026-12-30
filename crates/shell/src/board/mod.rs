@@ -2,7 +2,7 @@
 //! The same window, without a frame and over everything, draws on a picture of the screen.
 mod solve;
 mod view;
-pub use view::{ground_name, ink_icon, ink_name, paper_name, tool_icon, tool_name, width_icon};
+pub use view::{ground_name, ink_icon, ink_name, paper_icon, paper_name, style_icon, style_name, tool_icon, tool_name, width_icon};
 
 use crate::uia::{self, Ask, Shown};
 use crate::win::{self, Ev};
@@ -12,7 +12,7 @@ use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Config, Theme};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::{self, tr};
-use smooth_core::{rect, store, Rect};
+use smooth_core::{rect, store, sums, Rect};
 use smooth_platform as os;
 use smooth_platform::clipboard::{self, Clip};
 use smooth_platform::image::Pixels;
@@ -22,8 +22,9 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use view::{Do, Edit, Model, Plan, RUB};
+use view::{Do, Edit, Model, Plan, LASER, RUB};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -47,6 +48,10 @@ const AGAIN: Duration = Duration::from_secs(15);
 pub const LEAST: (f32, f32) = (480.0, 420.0);
 /// How far the pointer goes before a click is a drag.
 const SLOP: f32 = 3.0;
+/// How long the board has to lie still before it is painted once more.
+const REST: Duration = Duration::from_millis(180);
+/// How long the light of the laser stays.
+const LIGHT: Duration = Duration::from_millis(1100);
 
 fn options_file() -> PathBuf {
     util::data_dir().join("whiteboard.json")
@@ -94,6 +99,18 @@ enum Held {
     Move(P, bool),
     /// Choosing text.
     Text,
+    /// Making things larger or smaller: which edge or corner of the frame, how that was on the board, and whether it has changed.
+    Size((i8, i8), Rect, bool),
+    Laser,
+}
+/// Things that were copied, to put them somewhere else.
+#[derive(Default)]
+struct Copied {
+    things: Vec<Arc<Thing>>,
+    /// The number of the clipboard then. Is it another one, something newer is in there.
+    count: u32,
+    /// How often they were put somewhere.
+    times: u32,
 }
 
 struct App {
@@ -107,6 +124,12 @@ struct App {
     /// Everything has to be painted, or only these parts.
     all: bool,
     parts: Vec<Rect>,
+    /// How many pixels the board has moved since it was painted. Then nearly all of it is there already, only elsewhere.
+    slid: (i32, i32),
+    /// When to paint all of it once more, after it has slid. Windows sometimes shows only a part of a picture that was moved.
+    rest: Option<Instant>,
+    /// What lay over the board in the last picture, and does not move with it.
+    over_it: Vec<Rect>,
     painted: Instant,
     held: Held,
     /// Where a button went down, and whether the pointer has left that place since.
@@ -121,6 +144,11 @@ struct App {
     before: Option<WINDOWPLACEMENT>,
     over: bool,
     desk: solve::Desk,
+    /// Where the laser was, and when.
+    trail: Vec<(P, Instant)>,
+    copied: Copied,
+    /// The things that are pulled larger, as they were.
+    base: Vec<(usize, Item)>,
 }
 
 thread_local! {
@@ -206,6 +234,7 @@ pub fn run(args: &[String]) -> Result<()> {
         gfx.shared.set_family(&cfg.look.font);
         gfx.shared.set_locale(i18n::tag());
         let mut m = Model::new(pal, options(), if screen { Book::default() } else { pages() });
+        m.comma = util::decimal_comma();
         if screen {
             let p = screenshot(monitor.id).map_err(|e| Error::new(E_FAIL, e))?;
             m.back = Some((Bitmap::new(p.w, p.h, p.bgra.clone()), is_dark(&p)));
@@ -244,6 +273,9 @@ pub fn run(args: &[String]) -> Result<()> {
             plan: Plan::default(),
             all: true,
             parts: vec![],
+            slid: (0, 0),
+            rest: None,
+            over_it: vec![],
             painted: old,
             held: Held::Nothing,
             from: (0.0, 0.0),
@@ -255,6 +287,9 @@ pub fn run(args: &[String]) -> Result<()> {
             before: None,
             over: false,
             desk: solve::Desk::new(win),
+            trail: vec![],
+            copied: Copied::default(),
+            base: vec![],
             gfx,
         };
         a.frame();
@@ -502,24 +537,58 @@ impl App {
             self.harm(r);
         }
     }
+    /// The panels and the name of a button, with their shadows.
+    fn over_board(&self) -> Vec<Rect> {
+        let (w, h) = self.size();
+        let shown = self.m.hot.or(self.m.focus);
+        let tip = self.plan.spots.iter().find(|s| Some(s.act) == shown).map(|s| view::tip(&self.gfx.shared, s, w, h));
+        self.plan.panels.iter().copied().chain(tip).map(|r| grow(r, 6.0)).collect()
+    }
+    /// Move the board by so many pixels.
+    fn pan(&mut self, d: (i32, i32)) {
+        if d == (0, 0) {
+            return;
+        }
+        let k = self.scale;
+        let p = self.m.book.page_mut();
+        let even = ((p.pan.0 * k).round(), (p.pan.1 * k).round());
+        let off = (even.0 - p.pan.0 * k).abs().max((even.1 - p.pan.1 * k).abs());
+        p.pan = ((even.0 + d.0 as f32) / k, (even.1 + d.1 as f32) / k);
+        self.changed();
+        if self.all || off > 0.02 || self.m.note.is_some() {
+            // Between two pixels nothing would look the same, and a message stays where it is.
+            self.all = true;
+            return;
+        }
+        let by = (d.0 as f32 / k, d.1 as f32 / k);
+        self.parts.iter_mut().for_each(|r| *r = r.offset(by.0, by.1));
+        self.slid = (self.slid.0 + d.0, self.slid.1 + d.1);
+        self.rest = Some(Instant::now() + REST);
+    }
     fn paint(&mut self) {
         if unsafe { IsIconic(hwnd(self.win)) }.as_bool() {
             return;
         }
         let whole = rect(0.0, 0.0, self.px.0 as f32, self.px.1 as f32);
         let all = self.all || self.pane.fresh();
-        if !all && self.parts.is_empty() {
+        if !all && self.parts.is_empty() && self.slid == (0, 0) {
             return;
         }
-        if all {
+        let slid = std::mem::take(&mut self.slid);
+        if all || slid != (0, 0) {
             self.plan = self.plan_now();
         }
-        // Whole pixels, or the seams would show. Of many parts one is made.
-        let k = self.scale;
-        let mut parts: Vec<Rect> = std::mem::take(&mut self.parts);
-        if parts.len() > 12 {
-            parts = parts.into_iter().reduce(join).into_iter().collect();
+        let over_it = self.over_board();
+        if slid != (0, 0) && !all {
+            let d = (slid.0 as f32 / self.scale, slid.1 as f32 / self.scale);
+            self.parts.extend(uncovered(self.size(), d));
+            self.parts.extend(self.over_it.iter().map(|r| r.offset(d.0, d.1)).chain(over_it.iter().copied()));
+            self.pane.slide(slid);
         }
+        self.over_it = over_it;
+        // Whole pixels, or the seams would show.
+        let k = self.scale;
+        let parts = merged(std::mem::take(&mut self.parts));
         let px: Vec<Rect> = if all {
             vec![whole]
         } else {
@@ -528,6 +597,9 @@ impl App {
             parts.into_iter().map(part).filter(|r| r.w > 0.0 && r.h > 0.0).collect()
         };
         self.painted = Instant::now();
+        if all {
+            self.rest = None;
+        }
         self.all = false;
         if px.is_empty() {
             return;
@@ -561,8 +633,8 @@ impl App {
         // Of what is on the board, words can be read.
         let pg = self.m.book.page();
         for t in &pg.things {
-            if let Shape::Text { text, .. } = &t.item.shape {
-                all.push(Shown { name: text.clone(), role: None, r: pg.on_screen(t.b).scale(k), text: None, secret: false, focused: false });
+            if let Shape::Text { text: name, .. } | Shape::Graph { name, .. } = &t.item.shape {
+                all.push(Shown { name: name.clone(), role: None, r: pg.on_screen(t.b).scale(k), text: None, secret: false, focused: false });
             }
         }
         if let Some(n) = &self.m.note {
@@ -599,10 +671,18 @@ impl App {
             Some(t) if now < t => until(t),
             _ => {}
         }
+        match self.rest {
+            Some(t) if now >= t => (self.rest, self.all) = (None, true),
+            Some(t) => until(t),
+            None => {}
+        }
+        if self.fade(now) {
+            until(now + FRAME);
+        }
         if self.m.edit.is_none() && self.held == Held::Nothing {
             self.desk.due.into_iter().for_each(&mut until);
         }
-        if self.all || !self.parts.is_empty() {
+        if self.all || !self.parts.is_empty() || self.slid != (0, 0) {
             let next = self.painted + FRAME;
             if now >= next {
                 self.paint();
@@ -611,6 +691,29 @@ impl App {
             }
         }
         wait
+    }
+    /// The light of the laser goes out, a little with every picture. Says whether there is any left.
+    fn fade(&mut self, now: Instant) -> bool {
+        if self.trail.is_empty() && self.m.laser.is_empty() {
+            return false;
+        }
+        self.harm_laser();
+        self.trail.retain(|t| now.saturating_duration_since(t.1) < LIGHT);
+        self.m.laser = self.trail.iter().map(|t| (t.0, 1.0 - now.saturating_duration_since(t.1).as_secs_f32() / LIGHT.as_secs_f32())).collect();
+        self.harm_laser();
+        !self.trail.is_empty()
+    }
+    fn harm_laser(&mut self) {
+        let page = self.m.book.page();
+        let all = self.m.laser.iter().map(|l| l.0).chain(self.m.point).map(|q| page.to_screen(q)).map(|q| rect(q.0, q.1, 0.0, 0.0)).reduce(join);
+        all.into_iter().for_each(|r| self.harm(grow(r, LASER)));
+    }
+    fn shine(&mut self, at: P) {
+        self.harm_laser();
+        self.m.point = Some(at);
+        self.trail.push((at, Instant::now()));
+        self.m.laser.push((at, 1.0));
+        self.harm_laser();
     }
     fn say(&mut self, s: &str) {
         self.m.note = Some(s.into());
@@ -687,10 +790,16 @@ impl App {
                 });
                 self.kept();
             }
+            Do::Style(style) => {
+                self.m.opt.style = style;
+                self.restyle(|i| Item { style, ..i.clone() });
+                self.kept();
+            }
             Do::Fill => {
                 self.m.opt.fill ^= true;
-                let fill = self.m.opt.fill;
-                self.restyle(|i| Item { fill, ..i.clone() });
+                let on = self.m.opt.fill;
+                // A text with something behind it is a note. Lines have nothing in them.
+                self.restyle(|i| Item { fill: on && !matches!(i.shape, Shape::Pen(_) | Shape::Marker(_) | Shape::Line(..) | Shape::Arrow(..) | Shape::Graph { .. }), ..i.clone() });
                 self.kept();
             }
             Do::Neat => {
@@ -736,6 +845,43 @@ impl App {
                 self.page_changed();
             }
             Do::Copy => self.copy(),
+            Do::Cut => {
+                self.copy();
+                let gone = std::mem::take(&mut self.m.chosen);
+                self.m.book.page_mut().remove(&gone);
+                self.page_changed();
+            }
+            Do::Raise(up) => {
+                self.m.chosen = self.m.book.page_mut().raise(&self.m.chosen, up);
+                self.page_changed();
+            }
+            Do::Read => {
+                let these = self.these(|i| matches!(i.shape, Shape::Pen(_) | Shape::Line(..)));
+                self.desk.read(these);
+            }
+            Do::Mend => {
+                let Some(r) = self.m.line().cloned() else { return };
+                // As large as the writing, on a card below it.
+                let z = self.m.book.page().zoom();
+                let mut t = TextBox::new(r.text.as_deref().unwrap_or(""));
+                t.place(usize::MAX, false);
+                self.m.edit = Some(Edit { at: tidy((r.r.x + CARD, r.r.bottom() + CARD + 14.0 / z)), t, ink: 0, width: 4.0 / z, card: true, old: None, mend: Some(r.of) });
+                self.m.chosen.clear();
+                self.all = true;
+                self.say(tr("Write what it should say, then press Enter"));
+            }
+            Do::Steps => {
+                let sh = self.gfx.shared.clone();
+                let page = self.m.book.page();
+                let new = self.m.answer().and_then(|(i, s)| Some((i, sums::turned(&page.things[i].item, s, |s, size| view::text_room(&sh, s, size))?)));
+                let Some((i, new)) = new else { return };
+                let page = self.m.book.page_mut();
+                page.mark();
+                page.change(&[i], |_| new.clone());
+                // The answers are still the same.
+                self.m.looked = page.mark_of();
+                self.page_changed();
+            }
             Do::Save => self.export(),
             Do::Full => self.fill_screen(),
             Do::Leave => self.over = true,
@@ -842,8 +988,67 @@ impl App {
         let bgra = self.gfx.offscreen(w, h, scale, |p| view::sheet(p, &only, &self.m, p.area(), None))?;
         Ok(Pixels { w, h, bgra })
     }
+    /// What is chosen, of this kind.
+    fn these(&self, f: impl Fn(&Item) -> bool) -> Vec<Arc<Thing>> {
+        let page = self.m.book.page();
+        self.m.chosen.iter().filter_map(|i| page.things.get(*i)).filter(|t| f(&t.item)).cloned().collect()
+    }
+    /// What was copied here, once more; or text from anywhere.
+    fn paste(&mut self) {
+        let (w, h) = self.size();
+        if self.copied.count == clipboard::count() && !self.copied.things.is_empty() {
+            let page = self.m.book.page_mut();
+            self.copied.times += 1;
+            let z = page.zoom();
+            let aside = self.copied.times as f32 * 20.0 / z;
+            let mut by = (aside, aside);
+            if let Some(b) = self.copied.things.iter().map(|t| t.b).reduce(join) {
+                if !meet(page.on_screen(b), rect(40.0, 40.0, w - 80.0, h - 80.0)) {
+                    // Where it was is not to be seen now.
+                    let c = page.to_board((w / 2.0, h / 2.0));
+                    by = tidy((c.0 - b.cx() + aside, c.1 - b.cy() + aside));
+                }
+            }
+            self.m.chosen = page.put(&self.copied.things, by);
+            self.page_changed();
+        } else if let Some(s) = clipboard::text(self.win) {
+            let at = self.m.book.page().to_board((w * 0.3, h * 0.35));
+            self.write_at(at, None, false);
+            self.m.edit.iter_mut().for_each(|e| e.t.insert_lines(s.trim_end()));
+        }
+    }
+    /// Text in place of the strokes that were read.
+    fn typeset(&mut self, these: &[Arc<Thing>], text: String) {
+        let page = self.m.book.page();
+        let here = |t: &Arc<Thing>| these.iter().any(|o| Arc::ptr_eq(o, t));
+        let all: Vec<&Arc<Thing>> = page.things.iter().filter(|t| here(t)).collect();
+        let Some(b) = all.iter().map(|t| t.b).reduce(join).filter(|_| all.len() == these.len()) else { return };
+        if text.is_empty() {
+            return self.say(tr("No writing was found there"));
+        }
+        // As high as it was written.
+        let rows = text.split('\n').count() as f32;
+        let width = ((b.h / rows * 0.8 - text_size(0.0)) / 3.0).clamp(1.0, 60.0);
+        let new = Item {
+            ink: all[0].item.ink,
+            width,
+            fill: false,
+            style: Style::Solid,
+            shape: Shape::Text { at: tidy((b.x, b.y)), size: view::text_room(&self.gfx.shared, &text, text_size(width)), text },
+            of: None,
+        };
+        let page = self.m.book.page_mut();
+        page.mark();
+        page.things.retain(|t| !here(t));
+        page.things.push(Thing::new(new));
+        self.m.chosen = vec![page.things.len() - 1];
+        self.page_changed();
+        self.harm_plan();
+    }
     fn copy(&mut self) {
+        let things = self.these(|_| true);
         let ok = self.picture(&self.m.chosen).is_ok_and(|p| clipboard::write(self.win, &Clip::Image(p)));
+        self.copied = Copied { things, count: clipboard::count(), times: 0 };
         self.say(if ok { tr("Copied") } else { tr("That did not work") });
     }
     fn export(&mut self) {
@@ -870,6 +1075,15 @@ impl App {
     fn sums(&mut self) {
         let idle = self.held == Held::Nothing && self.m.edit.is_none();
         while let Some(d) = self.desk.done() {
+            let d = match d {
+                solve::Said::Sums(d) => d,
+                solve::Said::Text(these, text) => {
+                    if idle {
+                        self.typeset(&these, text);
+                    }
+                    continue;
+                }
+            };
             let page = self.m.book.page_mut();
             if !d.fits(page) || !idle || !self.m.opt.maths {
                 // Something else is there by now, and is looked at in its turn.
@@ -878,16 +1092,23 @@ impl App {
             }
             let sh = self.gfx.shared.clone();
             let chosen: Vec<_> = self.m.chosen.iter().filter_map(|i| page.things.get(*i).cloned()).collect();
-            if self.desk.write(page, &d, |s, size| view::text_room(&sh, s, size)) {
-                self.m.chosen = page.things.iter().enumerate().filter(|(_, t)| chosen.iter().any(|c| Rc::ptr_eq(c, t))).map(|t| t.0).collect();
+            let new = self.desk.write(page, &d, |s, size| view::text_room(&sh, s, size));
+            self.m.looked = page.mark_of();
+            (self.m.reads, self.m.sums) = (d.reads, d.sums);
+            if new {
+                self.m.chosen = page.things.iter().enumerate().filter(|(_, t)| chosen.iter().any(|c| Arc::ptr_eq(c, t))).map(|t| t.0).collect();
                 self.all = true;
                 if self.m.back.is_none() {
                     self.save.get_or_insert(Instant::now() + PAUSE);
                 }
+            } else if !self.m.chosen.is_empty() {
+                self.harm_plan();
             }
         }
-        if idle && self.desk.due.is_some_and(|t| Instant::now() >= t) {
-            self.desk.due = None;
+        // What is on a page when it is opened is looked at right away, or what is written next would count as old too.
+        let opened = self.m.opt.maths && self.m.book.page().old;
+        if idle && (opened || self.desk.due.is_some_and(|t| Instant::now() >= t)) {
+            self.desk.due = self.desk.due.filter(|_| opened);
             if self.m.opt.maths {
                 self.desk.ask(self.m.book.page_mut());
             }
@@ -896,11 +1117,11 @@ impl App {
 
     // Writing.
 
-    fn write_at(&mut self, at: P, old: Option<usize>) {
+    fn write_at(&mut self, at: P, old: Option<usize>, card: bool) {
         let page = self.m.book.page();
         self.m.edit = Some(match old.and_then(|i| page.things.get(i)).map(|t| &t.item) {
-            Some(Item { shape: Shape::Text { at, text, .. }, ink, width, .. }) => Edit { at: *at, t: TextBox::new(text), ink: *ink, width: *width, old },
-            _ => Edit { at, t: TextBox::default(), ink: self.m.opt.ink, width: self.m.opt.thick(), old: None },
+            Some(Item { shape: Shape::Text { at, text, .. }, ink, width, fill, .. }) => Edit { at: *at, t: TextBox::new(text), ink: *ink, width: *width, card: *fill, old, mend: None },
+            _ => Edit { at, t: TextBox::default(), ink: self.m.opt.ink, width: self.m.opt.thick(), card, old: None, mend: None },
         });
         self.m.chosen.clear();
         self.all = true;
@@ -910,8 +1131,19 @@ impl App {
         let Some(e) = self.m.edit.take() else { return };
         self.all = true;
         let text = e.t.text.trim_end().to_string();
+        if let Some(of) = e.mend {
+            let was = self.m.reads.iter().find(|r| r.of == of).and_then(|r| r.text.as_deref()).unwrap_or("");
+            if !text.is_empty() && text != was {
+                // It is asked anew, also where there was no answer before.
+                self.m.book.page_mut().seen.retain(|s| *s != of);
+                if self.desk.learn(of, text) {
+                    self.say(tr("Remembered. Your writing will be read better from now on."));
+                }
+            }
+            return;
+        }
         let size = view::text_room(&self.gfx.shared, &text, e.size());
-        let new = Item { ink: e.ink, width: e.width, fill: false, shape: Shape::Text { at: e.at, text, size }, of: None };
+        let new = Item { ink: e.ink, width: e.width, fill: e.card, style: Style::Solid, shape: Shape::Text { at: e.at, text, size }, of: None };
         let page = self.m.book.page_mut();
         let empty = e.t.text.trim().is_empty();
         match e.old {
@@ -1006,13 +1238,10 @@ impl App {
                     self.choose((0..self.m.book.page().things.len()).collect());
                     true
                 }
+                VK_X => act(self, Do::Cut),
                 VK_V => {
-                    if let Some(s) = clipboard::text(self.win) {
-                        let (w, h) = self.size();
-                        let at = self.m.book.page().to_board((w * 0.3, h * 0.35));
-                        self.write_at(at, None);
-                        self.m.edit.iter_mut().for_each(|e| e.t.insert_lines(s.trim_end()));
-                    }
+                    self.paste();
+                    self.harm_plan();
                     true
                 }
                 _ => false,
@@ -1065,9 +1294,8 @@ impl App {
                 if !self.m.chosen.is_empty() {
                     self.restyle(|i| i.moved(d));
                 } else if self.m.back.is_none() {
-                    let p = self.m.book.page_mut();
-                    p.pan = (p.pan.0 - d.0 * 40.0 / by, p.pan.1 - d.1 * 40.0 / by);
-                    self.page_changed();
+                    let step = |d: f32| (-d * 40.0 / by * self.scale).round() as i32;
+                    self.pan((step(d.0), step(d.1)));
                 }
                 true
             }
@@ -1087,6 +1315,16 @@ impl App {
         let start = t.caret - row_of(&t.text, t.caret).1;
         let end = start + t.text.chars().skip(start).take_while(|c| *c != '\n').count();
         match vk {
+            VK_ESCAPE if e.mend.is_some() => {
+                // Nothing was meant to be said.
+                self.m.edit = None;
+                self.all = true;
+                return true;
+            }
+            VK_RETURN if e.mend.is_some() => {
+                self.commit();
+                return true;
+            }
             VK_ESCAPE => {
                 self.commit();
                 return true;
@@ -1147,6 +1385,15 @@ impl App {
             Tool::Hand => IDC_SIZEALL,
             Tool::Text => IDC_IBEAM,
             Tool::Select => {
+                let held = if let Held::Size(g, ..) = self.held { Some(g) } else { self.grip(x, y) };
+                if let Some(g) = held {
+                    return match g {
+                        (0, _) => IDC_SIZENS,
+                        (_, 0) => IDC_SIZEWE,
+                        (a, b) if a == b => IDC_SIZENWSE,
+                        _ => IDC_SIZENESW,
+                    };
+                }
                 if self.m.frame().is_some_and(|f| f.contains(x, y)) {
                     IDC_SIZEALL
                 } else {
@@ -1155,6 +1402,10 @@ impl App {
             }
             _ => IDC_CROSS,
         }
+    }
+    /// Which edge or corner of the frame is there.
+    fn grip(&self, x: f32, y: f32) -> Option<(i8, i8)> {
+        self.m.grips().into_iter().rev().find(|g| grow(g.1, 4.0).contains(x, y)).map(|g| g.0)
     }
     /// How far from a thing a click still counts, on the board.
     fn reach(&self) -> f32 {
@@ -1199,7 +1450,7 @@ impl App {
                 return;
             }
             self.commit();
-            if self.m.opt.tool == Tool::Text {
+            if matches!(self.m.opt.tool, Tool::Text | Tool::Note) {
                 return;
             }
         }
@@ -1214,10 +1465,16 @@ impl App {
         let reach = self.reach();
         match self.m.opt.tool {
             Tool::Select => {
+                let page = self.m.book.page();
+                if let (Some(g), Some(b)) = (self.grip(at.0, at.1), self.m.chosen.iter().filter_map(|i| page.things.get(*i)).map(|t| t.b).reduce(join)) {
+                    self.base = self.m.chosen.iter().filter_map(|i| Some((*i, page.things.get(*i)?.item.clone()))).collect();
+                    self.held = Held::Size(g, b, false);
+                    return;
+                }
                 let hit = self.m.book.page().hit(p, reach);
                 let text = hit.filter(|i| matches!(self.m.book.page().things[*i].item.shape, Shape::Text { .. }));
                 if let (true, Some(i)) = (twice, text) {
-                    return self.write_at(p, Some(i));
+                    return self.write_at(p, Some(i), false);
                 }
                 let shift = mods().0;
                 match hit {
@@ -1244,7 +1501,16 @@ impl App {
                 let old = self.m.book.page().hit(p, reach).filter(|i| matches!(self.m.book.page().things[*i].item.shape, Shape::Text { .. }));
                 // The first line stands where the click was.
                 let up = text_size(self.m.opt.thick()) * 0.65;
-                self.write_at((p.0, p.1 - up), old);
+                self.write_at((p.0, p.1 - up), old, false);
+            }
+            Tool::Note => {
+                let old = self.m.book.page().hit(p, reach).filter(|i| matches!(self.m.book.page().things[*i].item, Item { shape: Shape::Text { .. }, fill: true, .. }));
+                self.write_at(p, old, true);
+            }
+            Tool::Laser => {
+                self.held = Held::Laser;
+                self.trail.clear();
+                self.shine(p);
             }
             t => {
                 let o = &self.m.opt;
@@ -1255,10 +1521,12 @@ impl App {
                     Tool::Arrow => Shape::Arrow(p, p),
                     Tool::Box => Shape::Box(p, p),
                     Tool::Ellipse => Shape::Ellipse(p, p),
+                    Tool::Triangle => Shape::Triangle(p, p),
+                    Tool::Diamond => Shape::Diamond(p, p),
                     _ => Shape::Pen(vec![p]),
                 };
                 self.held = if matches!(shape, Shape::Pen(_) | Shape::Marker(_)) { Held::Draw(p) } else { Held::Shape(p) };
-                let i = Item { ink: o.ink, width: o.thick(), fill: o.fill && matches!(t, Tool::Box | Tool::Ellipse), shape, of: None };
+                let i = Item { ink: o.ink, width: o.thick(), fill: o.fill && t.closed(), style: o.style, shape, of: None };
                 self.harm_board(i.bounds());
                 self.m.live = Some(i);
             }
@@ -1315,7 +1583,7 @@ impl App {
                 let was = i.bounds();
                 match &mut i.shape {
                     Shape::Line(_, b) | Shape::Arrow(_, b) => *b = tidy(if straight_on { straight(from, p) } else { p }),
-                    Shape::Box(_, b) | Shape::Ellipse(_, b) => *b = tidy(if straight_on { even(from, p) } else { p }),
+                    Shape::Box(_, b) | Shape::Ellipse(_, b) | Shape::Triangle(_, b) | Shape::Diamond(_, b) => *b = tidy(if straight_on { even(from, p) } else { p }),
                     _ => {}
                 }
                 let now = i.bounds();
@@ -1326,10 +1594,9 @@ impl App {
                 self.erase(p);
             }
             Held::Pan(last) => {
-                let g = self.m.book.page_mut();
-                g.pan = (g.pan.0 + at.0 - last.0, g.pan.1 + at.1 - last.1);
+                let px = |d: f32| (d * self.scale).round() as i32;
+                self.pan((px(at.0 - last.0), px(at.1 - last.1)));
                 self.held = Held::Pan(at);
-                self.page_changed();
             }
             Held::Band(from) => {
                 let old = self.m.band;
@@ -1350,10 +1617,32 @@ impl App {
                 self.held = Held::Move(p, true);
                 // The buttons next to it come along.
                 let was = self.plan.panels.last().copied();
-                let frames = |a: &App| a.m.frame().map(|f| grow(f, 4.0));
+                let frames = |a: &App| a.m.frame().map(|f| grow(f, 8.0));
                 let now = frames(self);
                 let d = (by.0 * zoom, by.1 * zoom);
                 for r in [was, now, now.map(|r| r.offset(-d.0, -d.1))].into_iter().flatten() {
+                    self.harm(r);
+                }
+                self.harm_plan();
+                self.changed();
+            }
+            Held::Laser => self.shine(p),
+            Held::Size(g, from, some) => {
+                if !self.far {
+                    return;
+                }
+                let start = self.m.book.page().to_board(self.from);
+                let to = pulled(from, g, (p.0 - start.0, p.1 - start.1), mods().0 || self.m.stiff(), 8.0 / zoom);
+                let new = self.base.iter().map(|(n, i)| (*n, i.scaled(from, to))).collect();
+                let page = self.m.book.page_mut();
+                if !some {
+                    page.mark();
+                }
+                let frame = |a: &App| a.m.frame().map(|f| grow(f, 8.0));
+                let was = frame(self);
+                self.m.book.page_mut().set(new);
+                self.held = Held::Size(g, from, true);
+                for r in [was, frame(self)].into_iter().flatten() {
                     self.harm(r);
                 }
                 self.harm_plan();
@@ -1368,7 +1657,8 @@ impl App {
     /// The next point of the line that is drawn, unless it is hardly any further.
     fn extend(&mut self, to: P, least: f32) {
         let Some(i) = &mut self.m.live else { return };
-        let thick = i.thick();
+        let thick = i.thick() + 2.0 * i.halo();
+        let whole = matches!(i.style, Style::Dashed | Style::Dotted);
         let (Shape::Pen(v) | Shape::Marker(v)) = &mut i.shape else { return };
         let to = tidy(to);
         let last = v[v.len() - 1];
@@ -1377,7 +1667,7 @@ impl App {
         }
         v.push(to);
         // The bend before the new point changes with it.
-        let end = v[v.len().saturating_sub(4)..].iter().map(|p| rect(p.0, p.1, 0.0, 0.0)).reduce(join);
+        let end = v[v.len().saturating_sub(if whole { 12 } else { 4 })..].iter().map(|p| rect(p.0, p.1, 0.0, 0.0)).reduce(join);
         end.into_iter().for_each(|r| self.harm_board(grow(r, thick / 2.0)));
     }
     fn up(&mut self, px: i32, py: i32) {
@@ -1411,6 +1701,23 @@ impl App {
             let v = self.m.book.page().within(b);
             self.choose(v);
         }
+        if self.m.point.is_some() {
+            self.harm_laser();
+            self.m.point = None;
+        }
+        self.base.clear();
+        if let Held::Size(_, _, true) = held {
+            // Letters are a little wider or narrower when they are larger, so texts are measured again.
+            let gfx = self.gfx.clone();
+            self.m.book.page_mut().change(&self.m.chosen, |i| {
+                let mut i = i.clone();
+                if let Shape::Text { text, size, .. } = &mut i.shape {
+                    *size = view::text_room(&gfx.shared, text, text_size(i.width));
+                }
+                i
+            });
+            self.all = true;
+        }
         let Some(mut i) = self.m.live.take() else { return };
         self.harm_board(i.bounds());
         match (&i.shape, held) {
@@ -1424,13 +1731,18 @@ impl App {
             }
             _ => {}
         }
+        // Fewer points look the same, and are sooner painted, read and saved.
+        let zoom = self.m.book.page().zoom();
+        if let Shape::Pen(v) | Shape::Marker(v) = &mut i.shape {
+            *v = slim(v, zoom);
+        }
         self.m.book.page_mut().add(i);
         self.harm_plan();
         self.changed();
     }
     /// Esc: as if it had never been begun.
     fn drop_live(&mut self) {
-        (self.m.live, self.m.band, self.m.rub, self.held) = (None, None, None, Held::Nothing);
+        (self.m.live, self.m.band, self.m.rub, self.m.point, self.held) = (None, None, None, None, Held::Nothing);
         self.all = true;
     }
     fn wheel(&mut self, by: f32, sideways: bool, px: i32, py: i32) {
@@ -1444,22 +1756,20 @@ impl App {
             self.turned -= steps;
             return self.zoom(steps as i32, (px as f32 / self.scale, py as f32 / self.scale));
         }
-        let p = self.m.book.page_mut();
-        let far = by * 90.0;
-        if sideways {
-            p.pan.0 -= far;
+        let far = (by * 90.0 * self.scale).round() as i32;
+        self.pan(if sideways {
+            (-far, 0)
         } else if shift {
-            p.pan.0 += far;
+            (far, 0)
         } else {
-            p.pan.1 += far;
-        }
-        self.page_changed();
+            (0, far)
+        });
     }
 }
 
 /// The window as a picture, with things in it that nobody has drawn.
 pub fn picture(gfx: &Rc<Gfx>, pal: Palette, what: &str, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
-    if !["", "dark", "green", "chosen", "text", "screen", "tip", "note", "small", "maths"].contains(&what) {
+    if !["", "dark", "green", "chosen", "text", "screen", "tip", "note", "small", "maths", "graphs", "more"].contains(&what) {
         return None;
     }
     let m = view::example(&gfx.shared, pal, what);

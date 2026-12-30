@@ -6,11 +6,11 @@
 //! - Razer's devices over USB, or through the service that comes with them while Synapse runs, so that the two do not fight.
 //! - Everything OpenRGB knows, if it runs. That is the way to memory, which only drivers in the kernel can reach.
 use crate::Post;
-use smooth_core::light::{self, board, card, chroma, openrgb, razer, Effect, Feel, Look, Rgb};
+use smooth_core::light::{self, board, card, chroma, openrgb, razer, Effect, Feel, Look, Outside, Rgb};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,6 +21,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::LibraryLoader::*;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,11 +58,56 @@ pub struct Plan {
     pub lamps: [usize; 2],
     pub razer: bool,
     pub openrgb: bool,
+    /// One picture that goes from device to device, and not the same one on each.
+    pub flow: bool,
+    /// The colours of what is being played, for those who want them.
+    pub cover: Vec<Rgb>,
+    pub outside: Outside,
 }
 impl Plan {
+    pub fn uses(&self, which: impl Fn(Effect) -> bool) -> bool {
+        self.own.values().flatten().chain([&self.look]).any(|l| which(l.effect) && l.brightness > 0)
+    }
     /// Does it need to know what is being played?
     pub fn hears(&self) -> bool {
-        self.own.values().flatten().chain([&self.look]).any(|l| l.effect == Effect::Music && l.brightness > 0)
+        self.uses(Effect::hears)
+    }
+    /// Which part of the picture each device shows.
+    fn stage(&self, hands: &[Hand]) -> HashMap<String, (f32, f32)> {
+        if !self.flow {
+            return HashMap::new();
+        }
+        let mut all: Vec<&Device> = hands.iter().flat_map(|h| &h.devices).filter(|d| !self.own.contains_key(&d.id) && !d.places.is_empty()).collect();
+        all.sort_by_key(|d| place_of(d.kind));
+        let part = 1.0 / all.len().max(1) as f32;
+        all.iter().enumerate().map(|(i, d)| (d.id.clone(), (i as f32 * part, part))).collect()
+    }
+}
+/// A plan, and how often each look has gone round when it began.
+#[derive(Clone)]
+struct Course {
+    plan: Plan,
+    turns: f64,
+    own: HashMap<String, f64>,
+    since: Instant,
+    stage: HashMap<String, (f32, f32)>,
+}
+impl Course {
+    fn new(plan: Plan) -> Course {
+        Course { plan, turns: 0.0, own: HashMap::new(), since: Instant::now(), stage: HashMap::new() }
+    }
+    /// All devices have the same clock, so the same look is in step everywhere.
+    fn turns(&self, id: &str) -> f64 {
+        let (from, look) = match (self.own.get(id), self.plan.own.get(id)) {
+            (Some(t), Some(Some(l))) => (*t, l),
+            _ => (self.turns, &self.plan.look),
+        };
+        from + self.since.elapsed().as_secs_f64() * look.rate() as f64
+    }
+    /// Another speed goes on from where it was.
+    fn change(&mut self, plan: Plan) {
+        let own = plan.own.iter().filter(|(_, l)| l.is_some()).map(|(id, _)| (id.clone(), self.turns(id))).collect();
+        (self.turns, self.own, self.since, self.plan) = (self.turns(""), own, Instant::now(), plan);
     }
 }
 pub enum Cmd {
@@ -84,8 +130,46 @@ pub struct Found {
     pub pawnio: bool,
 }
 
-/// How loud it is, from 0 to 1000. Set by whoever listens.
-pub static SOUND: AtomicU32 = AtomicU32::new(0);
+/// The last times that something happened. Written without waiting for anybody.
+struct Moments {
+    n: AtomicU32,
+    at: [AtomicU64; 16],
+}
+impl Moments {
+    const fn new() -> Moments {
+        Moments { n: AtomicU32::new(0), at: [const { AtomicU64::new(0) }; 16] }
+    }
+    fn mark(&self) {
+        let n = self.n.fetch_add(1, Relaxed);
+        self.at[n as usize % self.at.len()].store(unsafe { GetTickCount64() }, Relaxed);
+    }
+    /// How many seconds ago, and its number, for those that are not older than `most`.
+    fn past(&self, most: f32) -> Vec<(f32, u32)> {
+        let (now, n) = (unsafe { GetTickCount64() }, self.n.load(Relaxed));
+        let ago = |i: u32| (now.saturating_sub(self.at[i as usize % self.at.len()].load(Relaxed)) as f32 / 1000.0, i);
+        (n.saturating_sub(self.at.len() as u32)..n).rev().map(ago).filter(|a| a.0 <= most).collect()
+    }
+}
+/// What is being played: each band from 0 to 1000.
+static BANDS: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+static BEATS: Moments = Moments::new();
+static KEYS: Moments = Moments::new();
+/// Somebody wants to know when a key is pressed.
+pub static TYPING: AtomicBool = AtomicBool::new(false);
+/// How loud each band is, from 0 to 1. Told about 30 times a second while something is playing.
+pub fn hear(bands: &[f32; 5]) {
+    static EAR: Mutex<Option<light::Ear>> = Mutex::new(None);
+    BANDS.iter().zip(bands).for_each(|(b, v)| b.store((v.clamp(0.0, 1.0) * 1000.0) as u32, Relaxed));
+    if EAR.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default().beat(bands) {
+        BEATS.mark();
+    }
+}
+/// A key was pressed. Nobody here is told which one, and nothing is kept but the time.
+pub(crate) fn tap() {
+    if TYPING.load(Relaxed) {
+        KEYS.mark();
+    }
+}
 /// A game is running: nobody talks to the graphics card without need.
 pub static CALM: AtomicBool = AtomicBool::new(false);
 
@@ -124,8 +208,20 @@ trait Driver: Send {
 struct Senses {
     load: Mutex<(Instant, (u64, u64), f32)>,
     screen: Mutex<(Option<Instant>, Vec<Rgb>)>,
+    heart: Mutex<(Instant, f64)>,
 }
 impl Senses {
+    fn new() -> Senses {
+        Senses { load: Mutex::new((Instant::now(), crate::stats::cpu_times(), 0.0)), screen: Mutex::new((None, vec![])), heart: Mutex::new((Instant::now(), 0.0)) }
+    }
+    /// How often the heart has beaten: 50 times a minute at rest, 85 times with all the processor can do.
+    fn heart(&self) -> f64 {
+        let load = self.load() as f64;
+        let mut h = self.heart.lock().unwrap_or_else(|e| e.into_inner());
+        h.1 += h.0.elapsed().as_secs_f64().min(1.0) * (0.83 + 0.6 * load);
+        h.0 = Instant::now();
+        h.1
+    }
     fn load(&self) -> f32 {
         let mut l = self.load.lock().unwrap_or_else(|e| e.into_inner());
         if l.0.elapsed() > Duration::from_millis(900) {
@@ -201,7 +297,7 @@ fn look_at_the_screen() -> Option<Vec<Rgb>> {
 
 #[derive(Clone)]
 enum Say {
-    Plan(Arc<(Plan, f64, Instant)>),
+    Plan(Arc<Course>),
     Flash(Instant),
 }
 
@@ -219,14 +315,22 @@ enum What {
     OpenRgb,
 }
 
+impl Course {
+    fn say(&mut self, hands: &[Hand]) {
+        self.stage = self.plan.stage(hands);
+        let c = Arc::new(self.clone());
+        hands.iter().for_each(|h| _ = h.tx.send(Say::Plan(c.clone())));
+    }
+}
+
 /// Looks after all of them. It does nothing until there is a plan.
 pub fn start(post: Post<Found>) -> Sender<Cmd> {
     let (tx, rx) = channel::<Cmd>();
     let back = tx.clone();
     crate::util::thread("lights", move || {
-        let senses = Arc::new(Senses { load: Mutex::new((Instant::now(), crate::stats::cpu_times(), 0.0)), screen: Mutex::new((None, vec![])) });
+        let senses = Arc::new(Senses::new());
         let mut hands: Vec<Hand> = vec![];
-        let mut plan: Option<(Plan, f64, Instant)> = None;
+        let mut plan: Option<Course> = None;
         let mut next = 0;
         // Programs that start with Windows, like this one, may need a while.
         let mut tries = 0;
@@ -251,24 +355,23 @@ pub fn start(post: Post<Found>) -> Sender<Cmd> {
                     post(Found::default());
                 }
                 Some(Cmd::Plan(Some(p))) => {
-                    let now = Instant::now();
-                    if plan.is_none() {
+                    if let Some(old) = &plan {
+                        search = p.razer && !old.plan.razer || p.openrgb && !old.plan.openrgb || p.lamps != old.plan.lamps;
+                    } else {
                         (search, tries) = (true, 6);
-                    }
-                    // Another speed goes on from where it was.
-                    let turns = plan.as_ref().map_or(0.0, |(p, t, at)| t + (now - *at).as_secs_f64() * p.look.rate() as f64);
-                    if let Some((old, ..)) = &plan {
-                        search |= p.razer && !old.razer || p.openrgb && !old.openrgb || p.lamps != old.lamps;
                     }
                     let before = hands.len();
                     hands.retain(|h| match h.what {
                         What::Razer => p.razer,
                         What::OpenRgb => p.openrgb,
                         // It is counted anew.
-                        What::Board => plan.as_ref().is_none_or(|(old, ..)| old.lamps == p.lamps),
+                        What::Board => plan.as_ref().is_none_or(|old| old.plan.lamps == p.lamps),
                         What::Card => true,
                     });
-                    plan = Some((p, turns, now));
+                    match &mut plan {
+                        Some(c) => c.change(p),
+                        None => plan = Some(Course::new(p)),
+                    }
                     if hands.len() != before && !search {
                         tell(&hands, &post);
                     }
@@ -287,33 +390,35 @@ pub fn start(post: Post<Found>) -> Sender<Cmd> {
                     hands.retain(|h| h.id != id);
                     tell(&hands, &post);
                     (tries, soon) = (tries.max(3), true);
-                    continue;
+                    if !plan.as_ref().is_some_and(|c| c.plan.flow) {
+                        continue;
+                    }
                 }
                 None => (search, tries) = (true, tries - 1),
             }
-            let Some(p) = &plan else { continue };
+            let Some(course) = &mut plan else { continue };
             // Those that are there need not wait for those that may be.
-            let say = Arc::new(p.clone());
-            hands.iter().for_each(|h| _ = h.tx.send(Say::Plan(say.clone())));
+            course.say(&hands);
             if !search {
                 continue;
             }
+            let before = hands.len();
             for what in [What::Board, What::Card, What::Razer, What::OpenRgb] {
                 let there = |w| hands.iter().any(|h: &Hand| h.what == w);
                 if there(what) {
                     continue;
                 }
                 let found: Option<Box<dyn Driver>> = match what {
-                    What::Board => Board::open(p.0.lamps).map(|d| Box::new(d) as _),
+                    What::Board => Board::open(course.plan.lamps).map(|d| Box::new(d) as _),
                     What::Card => Card::open().map(|d| Box::new(d) as _),
-                    What::Razer if p.0.razer => Razer::open().map(|d| Box::new(d) as _).or_else(|| Mice::open().map(|d| Box::new(d) as _)),
-                    What::OpenRgb if p.0.openrgb => OpenRgb::open(openrgb::PORT, there(What::Board), there(What::Card), there(What::Razer)).map(|d| Box::new(d) as _),
+                    What::Razer if course.plan.razer => Razer::open().map(|d| Box::new(d) as _).or_else(|| Mice::open().map(|d| Box::new(d) as _)),
+                    What::OpenRgb if course.plan.openrgb => OpenRgb::open(openrgb::PORT, there(What::Board), there(What::Card), there(What::Razer)).map(|d| Box::new(d) as _),
                     _ => None,
                 };
                 let Some(d) = found else { continue };
                 next += 1;
                 let (id, back, senses, devices, (tx, rx)) = (next, back.clone(), senses.clone(), d.devices(), channel());
-                let _ = tx.send(Say::Plan(say.clone()));
+                let _ = tx.send(Say::Plan(Arc::new(course.clone())));
                 hands.push(Hand { id, tx, devices, what });
                 crate::util::thread("light", move || {
                     if let Err(_e) = run(d, rx, &senses) {
@@ -323,21 +428,31 @@ pub fn start(post: Post<Found>) -> Sender<Cmd> {
                     }
                 });
             }
+            if course.plan.flow && hands.len() != before {
+                course.say(&hands);
+            }
             tell(&hands, &post);
         }
     });
     tx
 }
-fn tell(hands: &[Hand], post: &Post<Found>) {
-    let mut devices: Vec<Device> = hands.iter().flat_map(|h| h.devices.iter().cloned()).collect();
-    devices.sort_by_key(|d| match d.kind {
+/// From the middle of the case to the hands of who sits before it.
+fn place_of(k: Kind) -> u8 {
+    match k {
         Kind::Board => 0,
         Kind::Header(n) => n + 1,
         Kind::Card => 4,
         Kind::Memory => 5,
         Kind::Cooler | Kind::Case | Kind::Strip => 6,
-        _ => 7,
-    });
+        Kind::Other => 7,
+        Kind::Keyboard => 8,
+        Kind::Mouse => 9,
+        Kind::Headset => 10,
+    }
+}
+fn tell(hands: &[Hand], post: &Post<Found>) {
+    let mut devices: Vec<Device> = hands.iter().flat_map(|h| h.devices.iter().cloned()).collect();
+    devices.sort_by_key(|d| place_of(d.kind));
     post(Found { devices, openrgb: hands.iter().any(|h| h.what == What::OpenRgb), pawnio: pawnio() });
 }
 /// Only administrators may open it. That it says so is enough to know that it is there.
@@ -357,7 +472,7 @@ fn run(mut d: Box<dyn Driver>, rx: Receiver<Say>, senses: &Senses) -> Result<()>
     let devices = d.devices();
     let mut shown: Vec<Vec<Rgb>> = vec![vec![]; devices.len()];
     let mut alone: Vec<Option<Look>> = vec![None; devices.len()];
-    let mut plan: Option<Arc<(Plan, f64, Instant)>> = None;
+    let mut plan: Option<Arc<Course>> = None;
     let mut flash: Option<Instant> = None;
     let mut heard = Instant::now();
     let mut drawn = Instant::now();
@@ -365,7 +480,7 @@ fn run(mut d: Box<dyn Driver>, rx: Receiver<Say>, senses: &Senses) -> Result<()>
     let mut pace = Duration::ZERO;
     loop {
         let look = |p: &Plan, i: usize| p.own.get(&devices[i].id).copied().unwrap_or(Some(p.look));
-        let moves = flash.is_some() || plan.as_ref().is_some_and(|p| (0..devices.len()).any(|i| alone[i].is_none() && look(&p.0, i).is_some_and(|l| l.effect.moves() && l.brightness > 0)));
+        let moves = flash.is_some() || plan.as_ref().is_some_and(|p| (0..devices.len()).any(|i| alone[i].is_none() && look(&p.plan, i).is_some_and(|l| l.effect.moves() && l.brightness > 0)));
         let wait = if moves { Some(pace.max(d.pace()).saturating_sub(drawn.elapsed())) } else { d.pulse().map(|p| p.saturating_sub(heard.elapsed())) };
         let mut got = match wait {
             Some(w) => match rx.recv_timeout(w) {
@@ -395,25 +510,48 @@ fn run(mut d: Box<dyn Driver>, rx: Receiver<Say>, senses: &Senses) -> Result<()>
         drawn = Instant::now();
         let Some(p) = plan.clone() else { continue };
         flash = flash.filter(|f| f.elapsed() < FLASH);
-        let looks: Vec<Option<Look>> = (0..devices.len()).map(|i| look(&p.0, i)).collect();
-        let uses = |e: Effect| looks.iter().flatten().any(|l| l.effect == e && l.brightness > 0);
-        pace = Duration::from_millis(match looks.iter().flatten().map(|l| l.effect).filter(|e| e.moves()).map(Effect::pace).min() {
+        let looks: Vec<Option<Look>> = (0..devices.len()).map(|i| look(&p.plan, i)).collect();
+        let uses = |which: &dyn Fn(Effect) -> bool| looks.iter().flatten().any(|l| which(l.effect) && l.brightness > 0);
+        feel.flash = flash.map_or(0.0, |f| 1.0 - f.elapsed().as_secs_f32() / FLASH.as_secs_f32());
+        // It rises at once and falls slowly, as the ear hears it.
+        feel.bands = std::array::from_fn(|i| (BANDS[i].load(Relaxed) as f32 / 1000.0).max(feel.bands[i] * 0.82));
+        // The low notes are what one feels.
+        feel.sound = feel.bands[0].max(feel.bands[1]).max(feel.bands[2] * 0.8);
+        (feel.beats, feel.taps) = (if uses(&|e| matches!(e, Effect::Shock | Effect::Dance)) { BEATS.past(3.0) } else { vec![] }, if uses(&|e| e == Effect::Typing) { KEYS.past(8.0) } else { vec![] });
+        feel.heat = light::heat(&feel.taps);
+        if uses(&|e| e == Effect::Load) {
+            feel.load = senses.load();
+        }
+        if uses(&|e| e == Effect::Heartbeat) {
+            feel.heart = senses.heart();
+        }
+        if uses(&|e| e == Effect::Screen) {
+            let now = senses.screen();
+            // There are more pictures than looks at the screen.
+            feel.screen = if feel.screen.len() == now.len() { feel.screen.iter().zip(&now).map(|(a, b)| light::mix(*a, *b, 0.5)).collect() } else { now };
+        }
+        if uses(&|e| e == Effect::Album) {
+            let new = &p.plan.cover;
+            feel.cover = if feel.cover.len() == new.len() { feel.cover.iter().zip(new).map(|(a, b)| light::mix(*a, *b, 0.1)).collect() } else { new.clone() };
+        }
+        if uses(&Effect::tells_time) {
+            feel.minute = crate::util::local_now().rem_euclid(86400) as f32 / 60.0;
+        }
+        feel.outside.clone_from(&p.plan.outside);
+        let quiet = feel.sound < 0.01 && feel.beats.is_empty() && feel.taps.is_empty();
+        pace = Duration::from_millis(match looks.iter().flatten().map(|l| l.effect).filter(|e| e.moves()).map(|e| e.pace(&p.plan.outside)).min() {
             Some(_) if flash.is_some() => 50,
-            // Silence can wait a little.
-            Some(_) if uses(Effect::Music) && looks.iter().flatten().all(|l| matches!(l.effect, Effect::Static | Effect::Music)) && SOUND.load(Relaxed) == 0 && feel.sound < 0.01 => 250,
+            // Silence can wait a little. The first key should not.
+            Some(_) if quiet && looks.iter().flatten().all(|l| !l.effect.moves() || l.effect.waits()) => {
+                if uses(&|e| e == Effect::Typing) {
+                    90
+                } else {
+                    250
+                }
+            }
             Some(ms) => ms,
             None => 50,
         });
-        feel.turns = p.1 + p.2.elapsed().as_secs_f64() * p.0.look.rate() as f64;
-        feel.flash = flash.map_or(0.0, |f| 1.0 - f.elapsed().as_secs_f32() / FLASH.as_secs_f32());
-        // It rises at once and falls slowly, as the ear hears it.
-        feel.sound = (SOUND.load(Relaxed) as f32 / 1000.0).max(feel.sound * 0.82);
-        if uses(Effect::Load) {
-            feel.load = senses.load();
-        }
-        if uses(Effect::Screen) {
-            feel.screen = senses.screen();
-        }
         let mut any = false;
         for (i, l) in looks.iter().enumerate() {
             let Some(l) = l else {
@@ -431,7 +569,19 @@ fn run(mut d: Box<dyn Driver>, rx: Receiver<Say>, senses: &Senses) -> Result<()>
             if d.heavy() && CALM.load(Relaxed) && !shown[i].is_empty() {
                 continue;
             }
-            let now: Vec<Rgb> = devices[i].places.iter().enumerate().map(|(n, at)| light::colour(l, &feel, n as u32 + 100 * i as u32, *at)).collect();
+            let turns = p.turns(&devices[i].id);
+            let (from, part) = p.stage.get(&devices[i].id).copied().filter(|_| l.effect != Effect::Screen).unwrap_or((0.0, 1.0));
+            // A picture that stays for long is the mean of its time.
+            let parts = if d.heavy() && l.effect.has_speed() { 4 } else { 1 };
+            let mut sum = vec![[0u32; 3]; devices[i].places.len()];
+            for k in 0..parts {
+                feel.turns = turns - k as f64 / parts as f64 * d.pace().as_secs_f64() * l.rate() as f64;
+                for (n, (at, sum)) in devices[i].places.iter().zip(&mut sum).enumerate() {
+                    let c = light::colour(l, &feel, n as u32 + 100 * i as u32, from + at * part);
+                    sum.iter_mut().zip(c).for_each(|(s, v)| *s += v as u32);
+                }
+            }
+            let now: Vec<Rgb> = sum.into_iter().map(|c| c.map(|v| (v / parts) as u8)).collect();
             // What nobody would notice is not worth talking about.
             let near = |a: &[Rgb], b: &[Rgb]| a.len() == b.len() && a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| a.abs_diff(*b) < 6);
             if now != shown[i] && !(d.heavy() && near(&now, &shown[i])) {
@@ -1052,7 +1202,16 @@ mod tests {
     use std::net::TcpListener;
 
     fn plan(effect: Effect) -> Plan {
-        Plan { look: Look { effect, first: [255, 0, 0], second: [0, 0, 255], speed: 5, brightness: 100, reverse: false }, own: HashMap::new(), lamps: [30, 30], razer: true, openrgb: true }
+        Plan {
+            look: Look { effect, first: [255, 0, 0], second: [0, 0, 255], speed: 5, brightness: 100, reverse: false },
+            own: HashMap::new(),
+            lamps: [30, 30],
+            razer: true,
+            openrgb: true,
+            flow: false,
+            cover: vec![],
+            outside: Outside::default(),
+        }
     }
     #[derive(Default, Debug)]
     struct Seen {
@@ -1092,10 +1251,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Seen::default()));
         let (tx, rx) = channel();
         let d = Fake(seen.clone(), limit);
-        let t = std::thread::spawn(move || {
-            let senses = Senses { load: Mutex::new((Instant::now(), (0, 0), 0.0)), screen: Mutex::new((None, vec![])) };
-            run(Box::new(d), rx, &senses).is_ok()
-        });
+        let t = std::thread::spawn(move || run(Box::new(d), rx, &Senses::new()).is_ok());
         (seen, tx, t)
     }
     fn wait(ms: u64) {
@@ -1106,7 +1262,7 @@ mod tests {
         let (seen, tx, t) = fake(1000);
         let mut p = plan(Effect::Static);
         p.own.insert("b".into(), None);
-        let say = |p: &Plan| Say::Plan(Arc::new((p.clone(), 0.0, Instant::now())));
+        let say = |p: &Plan| Say::Plan(Arc::new(Course::new(p.clone())));
         tx.send(say(&p)).unwrap();
         tx.send(say(&p)).unwrap();
         wait(150);
@@ -1128,9 +1284,78 @@ mod tests {
         assert!(seen.lock().unwrap().left);
     }
     #[test]
+    fn one_picture_goes_from_device_to_device() {
+        let hand = |id, kinds: &[(&str, Kind)]| Hand {
+            id,
+            tx: channel().0,
+            devices: kinds.iter().map(|(id, kind)| Device { id: id.to_string(), name: String::new(), kind: *kind, places: light::row(3) }).collect(),
+            what: What::Board,
+        };
+        let hands = [hand(1, &[("mouse", Kind::Mouse)]), hand(2, &[("board", Kind::Board), ("strip", Kind::Header(1)), ("card", Kind::Card)])];
+        let mut p = plan(Effect::Comet);
+        assert!(p.stage(&hands).is_empty());
+        p.flow = true;
+        assert_eq!(["board", "strip", "card", "mouse"].map(|d| p.stage(&hands)[d]), [(0.0, 0.25), (0.25, 0.25), (0.5, 0.25), (0.75, 0.25)]);
+        // What has a look of its own is not a part of it.
+        p.own.insert("card".into(), Some(p.look));
+        p.own.insert("board".into(), None);
+        assert_eq!(p.stage(&hands), HashMap::from([("strip".to_string(), (0.0, 0.5)), ("mouse".to_string(), (0.5, 0.5))]));
+    }
+    #[test]
+    fn a_new_speed_goes_on_from_where_it_was() {
+        let mut p = plan(Effect::Wave);
+        let mut c = Course { since: Instant::now() - Duration::from_secs(100), ..Course::new(p.clone()) };
+        let was = c.turns("a");
+        assert!((was - 100.0 * p.look.rate() as f64).abs() < 0.01);
+        p.look.speed = 10;
+        p.own.insert("a".into(), Some(Look { speed: 1, ..p.look }));
+        c.change(p);
+        assert!((c.turns("a") - was).abs() < 0.05 && (c.turns("b") - was).abs() < 0.05);
+        // Each at its own speed from here on.
+        c.since -= Duration::from_secs(10);
+        assert!(c.turns("a") - was < 0.5 && c.turns("b") - was > 4.0);
+    }
+    #[test]
+    fn moments_are_seen_and_forgotten() {
+        let m = Moments::new();
+        assert!(m.past(1.0).is_empty());
+        (0..20).for_each(|_| m.mark());
+        let p = m.past(1.0);
+        assert_eq!((p.len(), p[0].1, p[15].1), (16, 19, 4));
+        assert!(p.iter().all(|a| a.0 < 0.5));
+        wait(120);
+        assert!(m.past(0.05).is_empty());
+    }
+    #[test]
+    fn keys_and_beats_make_light() {
+        let (seen, tx, t) = fake(100_000);
+        let count = || seen.lock().unwrap().shown.len();
+        tx.send(Say::Plan(Arc::new(Course::new(plan(Effect::Typing))))).unwrap();
+        wait(250);
+        // Nobody types: shown once on each, and then nothing.
+        assert_eq!(count(), 2);
+        tap();
+        wait(250);
+        assert_eq!(count(), 2, "nobody asked for keys");
+        TYPING.store(true, Relaxed);
+        tap();
+        wait(300);
+        assert!(count() > 6);
+        TYPING.store(false, Relaxed);
+        // Quiet, and then a drum.
+        tx.send(Say::Plan(Arc::new(Course::new(plan(Effect::Shock))))).unwrap();
+        (0..10).for_each(|_| hear(&[0.1; 5]));
+        assert!(BEATS.past(1.0).is_empty());
+        hear(&[1.0, 0.8, 0.1, 0.1, 0.1]);
+        assert_eq!(BEATS.past(1.0).len(), 1);
+        hear(&[0.0; 5]);
+        drop(tx);
+        assert!(t.join().unwrap());
+    }
+    #[test]
     fn a_device_that_is_gone_ends_it() {
         let (_seen, tx, t) = fake(5);
-        tx.send(Say::Plan(Arc::new((plan(Effect::Wave), 0.0, Instant::now())))).unwrap();
+        tx.send(Say::Plan(Arc::new(Course::new(plan(Effect::Wave))))).unwrap();
         assert!(!t.join().unwrap());
     }
     #[test]
