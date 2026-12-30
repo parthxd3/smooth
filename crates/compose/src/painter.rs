@@ -405,6 +405,56 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
         }
     }
+    /// Smooth lines along points, all of them one stroke: where they cross, a colour that shines through is not laid twice.
+    pub fn strokes(&self, lines: &[&[(f32, f32)]], width: f32, col: Color) {
+        let g = self.path(|s| unsafe {
+            for l in lines {
+                let Some(f) = l.first() else { continue };
+                s.BeginFigure(v2(f.0, f.1), D2D1_FIGURE_BEGIN_HOLLOW);
+                // From one middle to the next, bent towards the point between them.
+                for w in l.windows(2).skip(1) {
+                    let end = v2((w[0].0 + w[1].0) / 2.0, (w[0].1 + w[1].1) / 2.0);
+                    s.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v2(w[0].0, w[0].1), point2: end });
+                }
+                // A single point is a dot.
+                let e = l[l.len() - 1];
+                s.AddLine(v2(e.0 + if l.len() == 1 { 0.01 } else { 0.0 }, e.1));
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// Straight lines from point to point.
+    pub fn lines(&self, points: &[(f32, f32)], width: f32, col: Color) {
+        let Some((f, rest)) = points.split_first() else { return };
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(f.0, f.1), D2D1_FIGURE_BEGIN_HOLLOW);
+            rest.iter().for_each(|p| s.AddLine(v2(p.0, p.1)));
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// The ellipse that fits in `a`: filled, or with a line of this width along its edge.
+    pub fn ellipse(&self, a: Rect, width: Option<f32>, col: Color) {
+        let Some(b) = self.brush(col) else { return };
+        let e = D2D1_ELLIPSE { point: v2(a.cx(), a.cy()), radiusX: a.w / 2.0, radiusY: a.h / 2.0 };
+        unsafe {
+            match width {
+                Some(w) => self.dc.DrawEllipse(&e, &b, w, None),
+                None => self.dc.FillEllipse(&e, &b),
+            }
+        }
+    }
+    /// Many small boxes in one colour.
+    pub fn blocks(&self, all: impl Iterator<Item = Rect>, col: Color) {
+        if let Some(b) = self.brush(col) {
+            all.for_each(|a| unsafe { self.dc.FillRectangle(&r(a), &b) });
+        }
+    }
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.
     pub fn text(&self, s: &str, a: Rect, t: TextStyle) {
         if let Some(cut) = self.gfx.shared.cut.borrow_mut().as_mut() {

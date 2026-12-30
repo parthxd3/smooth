@@ -82,7 +82,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
-            Island::ShowDesktop => Some(s.label.clone()),
+            Island::ShowDesktop | Island::Board => Some(s.label.clone()),
             _ => None,
         };
     }
@@ -153,6 +153,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Agenda => w("Agenda"),
         Island::Battery => w("Battery"),
         Island::Jots => w("Quick notes"),
+        Island::Board => w("Whiteboard"),
         // A click asks the command again.
         Island::Script => Some((tr("Your command").to_string(), Act::Script)),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
@@ -313,6 +314,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
+        Island::Board => return f.add(H, |ui, r| ui.p.icon(g::BOARD, r, 18.0, c.text)),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);

@@ -108,6 +108,14 @@ into Start. It takes over what PuTTY has saved, knows keys, jump hosts and tunne
 shows the files on the other side; drop some into the window to upload them. SSH is the client that comes with Windows, so your keys, your
 `~/.ssh/config` and the computers you already trust are used. Passwords are asked for each time and never stored.
 
+**The whiteboard** has a button on the bar. Its panel chooses the tool, colour, thickness, paper and board, and opens the board itself or lets
+you draw on what is on the screen. Pages have no edges: the wheel moves them, <kbd>Ctrl</kbd>+wheel zooms, and the right button erases.
+Every tool has a letter, colours are <kbd>1</kbd>…<kbd>8</kbd>, <kbd>Shift</kbd> keeps lines straight, and <kbd>F11</kbd> fills the screen.
+Sums written by hand or typed are answered next to the line: arithmetic, fractions, powers, roots, equations, and formulas whose letters have a value on
+the page. *Solve maths* in the panel or the window switches that off.
+Pages stay on your computer and can be copied or saved as pictures. For keys of your own, `whiteboard` and `draw on screen` are names under
+*Settings → Shortcuts*. To take the button off the bar, use *Settings → Bar → Islands → Whiteboard*.
+
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
 Colours follow the wallpaper. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,

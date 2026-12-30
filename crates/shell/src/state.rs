@@ -405,6 +405,10 @@ pub enum Act {
     RestartExplorer,
     /// Look for lights again.
     FindLights,
+    /// Open the whiteboard, or draw on what is on the screen.
+    Board(bool),
+    /// What the whiteboard draws with, and on what.
+    Draw(smooth_core::board::Options),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -571,6 +575,8 @@ pub struct State {
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
+    /// What the whiteboard draws with. Its window changes it too, so it is read again whenever it is shown.
+    pub board: smooth_core::board::Options,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
@@ -723,6 +729,7 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
+            board: Default::default(),
             net: Default::default(),
             battery: None,
             screens: vec![],

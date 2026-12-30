@@ -392,6 +392,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 i(g::CAMERA, tr("Screenshot"), Act::Url("ms-screenclip:".into())),
                 i(g::VIDEO, tr("Capture"), Act::Open(What::Capture)),
                 i(g::PICKER, tr("Colour picker"), Act::ColorPicker),
+                i(g::EDIT, tr("Draw on the screen"), Act::Board(true)),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
                 i(g::CODE, "Terminal", Act::Url("wt.exe".into())),

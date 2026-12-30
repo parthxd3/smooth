@@ -114,6 +114,8 @@ pub enum Island {
     /// What plugins say.
     Plugins,
     Tray,
+    /// Pages to draw and write on.
+    Board,
     ShowDesktop,
 }
 
@@ -136,6 +138,7 @@ impl Island {
         Island::Script,
         Island::Plugins,
         Island::Tray,
+        Island::Board,
         Island::ShowDesktop,
     ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
@@ -363,6 +366,8 @@ impl Shadows {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// This bar knows of the whiteboard. A file without it is from before there was one.
+    pub board: bool,
     /// Bars to change to, for work and for play.
     pub profiles: Vec<Profile>,
     /// A command whose first line of output the island of one's own shows, and how often it runs, in seconds.
@@ -677,7 +682,8 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Board, Ai],
+            board: true,
             profiles: vec![],
             script: String::new(),
             script_every: 60,
@@ -803,6 +809,13 @@ impl Config {
             mouse: section(&t, "mouse"),
             lights: section(&t, "lights"),
         };
+        // A bar from before there was a whiteboard gets it too, once: taken off after that, it stays off.
+        let before = t.get("bar").is_some_and(|b| b.get("order").is_some() && b.get("board").is_none());
+        if before && !c.bar.order.contains(&Island::Board) {
+            let at = c.bar.order.iter().position(|i| *i == Island::Apps).map_or(c.bar.order.len(), |i| i + 1);
+            c.bar.order.insert(at, Island::Board);
+        }
+        c.bar.board = true;
         c.repair();
         c
     }
@@ -981,6 +994,20 @@ mod tests {
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
     }
 
+    #[test]
+    fn an_older_bar_gets_the_whiteboard_once() {
+        use Island::*;
+        assert!(Config::default().bar.order.contains(&Board) && Config::parse("").bar.order.contains(&Board));
+        let mut c = Config::parse("[bar]\norder = [\"cpu\", \"status\", \"pill\", \"apps\", \"ai\"]");
+        assert_eq!(c.bar.order, [Cpu, Status, Pill, Apps, Board, Ai]);
+        // Taken off, it stays off.
+        c.bar.order.retain(|i| *i != Board);
+        let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(saved.bar.order, [Cpu, Status, Pill, Apps, Ai]);
+        // Moved, it stays where it is.
+        c.bar.order.insert(0, Board);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).bar.order, c.bar.order);
+    }
     #[test]
     fn tray_pins_keep_their_order_and_their_place_on_the_bar() {
         let mut c = Config::parse("[bar]\norder = [\"status\", \"pill\", \"apps\"]");

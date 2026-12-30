@@ -2044,6 +2044,7 @@ impl App {
                 self.st.drafts.insert(Field::Jot, TextBox::default());
                 self.set_field(Some(Field::Jot));
             }
+            What::Widget(Island::Board) => self.st.board = crate::board::options(),
             What::Widget(Island::Agenda) => self.st.now = util::local_now(),
             What::Widget(Island::Battery) => {
                 self.st.now = util::local_now();

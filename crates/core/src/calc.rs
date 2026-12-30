@@ -19,7 +19,7 @@ pub fn eval(src: &str, comma: bool) -> Option<f64> {
 }
 
 /// `5,000` → `5000`. What is not grouped in thousands stays as it is: `1,5`, `0,500`.
-fn ungroup(s: &str) -> String {
+pub(crate) fn ungroup(s: &str) -> String {
     let number = |c: char| c.is_ascii_digit() || matches!(c, ',' | '.');
     let mut out = String::with_capacity(s.len());
     let mut rest = s;

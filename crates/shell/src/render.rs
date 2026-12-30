@@ -60,9 +60,13 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
-        if let Some(what) = name.strip_prefix("connections-") {
-            gfx.shared.cut();
-            let Some((w, h, px)) = crate::term::picture(&gfx, st.pal, what, scale) else {
+        let window = match name.split_once('-').unwrap_or((name, "")) {
+            ("connections", what) => Some(crate::term::picture(&gfx, st.pal, what, scale)),
+            ("whiteboard", what) => Some(crate::board::picture(&gfx, st.pal, what, scale)),
+            _ => None,
+        };
+        if let Some(made) = window {
+            let Some((w, h, px)) = made else {
                 eprintln!("unknown view: {name}");
                 std::process::exit(2);
             };
@@ -587,7 +591,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::ShowDesktop];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Board, Island::Ai, Island::Disk, Island::ShowDesktop];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];

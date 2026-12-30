@@ -86,6 +86,8 @@ impl App {
             Target::Capture => self.key(Key::Capture(Take::Panel)),
             Target::Lights => self.set(|c| c.lights.on ^= true),
             Target::Connections => self.act(Act::Reach(String::new()), self.keyboard()),
+            Target::Whiteboard => self.act(Act::Board(false), self.keyboard()),
+            Target::Draw => self.act(Act::Board(true), self.keyboard()),
             Target::Record => self.key(Key::Capture(Take::Record)),
             Target::Replay => self.key(Key::Capture(Take::Replay)),
             Target::Picture => self.key(Key::Capture(Take::Picture)),
@@ -596,6 +598,19 @@ impl App {
                 util::thread("open", move || {
                     util::run(&program, &given, false);
                 });
+            }
+            Act::Board(screen) => {
+                // The panel is not part of the picture that is drawn on.
+                let wait = if screen && self.shown.panel.is_some() { 450 } else { 0 };
+                let monitor = if at.monitor != 0 { at.monitor } else { self.st.monitor };
+                self.expect();
+                self.close(screen);
+                util::thread("open", move || crate::board::open(screen, monitor, Duration::from_millis(wait)));
+            }
+            Act::Draw(o) => {
+                crate::board::keep(&o);
+                self.st.board = o;
+                self.dirty |= topic::VIEW;
             }
             Act::Reveal(p) => {
                 self.expect();

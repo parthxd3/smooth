@@ -340,6 +340,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Jots => tr("Quick notes"),
         Island::Script => tr("Your command"),
         Island::Plugins => tr("Plugins"),
+        Island::Board => tr("Whiteboard"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }

@@ -3,6 +3,7 @@ mod acts;
 mod app;
 mod ask;
 mod auto;
+mod board;
 mod capture;
 mod clips;
 mod desk;
@@ -46,6 +47,7 @@ const HELP: &str = "smooth [option]
   --uninstall   remove that copy
   --terminal    connections: SSH, SFTP, FTP, Telnet, serial ports
                 (--terminal \"ssh user@host\", or the name of a saved one)
+  --whiteboard  pages to draw and write on (--whiteboard screen: draw on what is on the screen)
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -73,6 +75,7 @@ fn main() {
     }
     match first {
         "--terminal" => end(term::run(&args[1..].join(" "))),
+        "--whiteboard" => end(board::run(&args[1..])),
         "" | "--try" => run(first == "--try"),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {

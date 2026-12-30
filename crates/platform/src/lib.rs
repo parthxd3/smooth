@@ -13,6 +13,7 @@ pub mod gpu;
 pub mod guide;
 pub mod haul;
 pub mod image;
+pub mod ink;
 pub mod jumps;
 pub mod keys;
 pub mod landing;

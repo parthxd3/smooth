@@ -221,7 +221,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 32] = [
+    let commands: [(&'static str, char, Act); 34] = [
         ("Phone", g::PHONE, deed(|a| a.open_phone(Default::default()))),
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
@@ -241,6 +241,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Lights", g::LAMP, Act::Open(What::Settings(Page::Lights))),
         ("Lights on or off", g::LAMP, Act::Set(std::rc::Rc::new(|c| c.lights.on ^= true))),
         ("Connections", g::LINK, Act::Reach(String::new())),
+        ("Whiteboard", g::BOARD, Act::Board(false)),
+        ("Draw on the screen", g::EDIT, Act::Board(true)),
         ("Windows options", g::TUNE, Act::Open(What::Settings(Page::Windows))),
         ("Desktop widgets", g::SCREEN, Act::Open(What::Settings(Page::Desktop))),
         ("Remember window layout", g::WINDOW, Act::SaveLayout),

@@ -3,6 +3,23 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.10.0
+
+### New
+
+- A whiteboard, one click away: its button is on the bar next to your apps. Pen, highlighter, eraser, lines, arrows, boxes, ellipses and
+  text, in eight colours and five thicknesses, on as many pages as you like. The board has no edges: move and zoom it as you need.
+  What you draw is kept.
+- The button opens a panel with the options: the tool, the colour, blank, dotted, squared or lined paper, and a white, black or green
+  board. A steady hand smooths what you draw, and neat shapes turn a rough circle or box into a proper one.
+- Maths on the whiteboard: write `1 + 2 =` by hand and the answer appears next to it. It also reads fractions, powers, roots, brackets and
+  percent, solves equations such as `2x + 3 = 7` and `x² = 9`, and marks a finished sum as right or wrong. Give letters a value anywhere on
+  the page and formulas like `F = ma` use it. Typed sums work too. All of it stays on your computer. Untidy writing may be misread; the button
+  with the calculator switches it off.
+- Draw on the screen: everything stands still, and you can draw and write on it, then copy or save the picture. It is in the same panel and in
+  the menu of the bar.
+- Whoever does not want the button takes it off under Settings → Bar.
+
 ## 0.9.0
 
 ### New

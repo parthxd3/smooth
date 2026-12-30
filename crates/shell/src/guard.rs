@@ -71,18 +71,24 @@ pub fn watch(pid: u32) {
     }
 }
 
-/// Each data folder has its own instance.
+/// Each data folder has its own instance, and a number that tells them apart.
+pub fn folder_id() -> u64 {
+    util::data_dir().to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
 fn name() -> HSTRING {
-    let id = util::data_dir().to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    HSTRING::from(format!("Local\\SmoothShell-{id:016x}"))
+    HSTRING::from(format!("Local\\SmoothShell-{:016x}", folder_id()))
 }
 fn running() -> bool {
     unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name()).map(|m| CloseHandle(m)).is_ok() }
 }
 /// `true` when this is the only instance using this data folder.
 pub fn alone() -> bool {
+    alone_as(&name())
+}
+/// The same for something else there may only be one of.
+pub fn alone_as(name: &HSTRING) -> bool {
     unsafe {
-        let Ok(m) = CreateMutexW(None, false, &name()) else { return false };
+        let Ok(m) = CreateMutexW(None, false, name) else { return false };
         // Kept open until the process ends, but not if it belongs to somebody else: it would outlive them.
         let ours = GetLastError() != ERROR_ALREADY_EXISTS;
         if !ours {

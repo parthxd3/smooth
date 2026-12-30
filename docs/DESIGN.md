@@ -269,6 +269,28 @@ SSH is `ssh.exe` of Windows in a pseudoconsole, and files come through its `sftp
 ask in, `ssh` starts this program again (`SSH_ASKPASS`) to ask for a password. The answer goes straight to `ssh`. Nothing that could be mistaken for an option is
 ever handed to it as an address.
 
+## Whiteboard
+
+`shell/board` is a window in a process of its own, like the connections: `smooth --whiteboard`. With `screen` it has no frame, lies over everything and shows
+a picture of the screen, taken before it opened, in place of the paper. Nothing of that is kept. There is one window of each kind for a data folder,
+because two would write over each other's pages; a second start brings the first one forward.
+
+`core/board.rs` is everything that needs no window: shapes, pages, undoing, what the eraser touches, and what a rough line was meant to be. Things are
+kept as what they are and not as pixels, so they stay sharp at any size and black turns white on a dark board. Only the parts of the window that changed are
+painted, and of a long line only the piece that is near. Nothing runs while nobody draws.
+
+The window never writes `config.toml`, which belongs to the shell. The tool, the colour and the paper have a file of their own, which the panel in the bar
+and the window both write and read again when they come forward.
+
+Sums are answered 0.9 seconds after the last change, on a thread that starts with the first of them (`board/solve.rs`). `core/hand.rs` looks for equals signs, gathers the
+strokes around each, and shares them out among signs, comparing them with its own drawings of each. Their places say what is a fraction, a power or under a
+root, and of the likely readings the cheapest one that makes sense counts; if none does, nothing is written. Where Windows has handwriting installed, `platform/ink.rs`
+adds its opinion on single signs, with a fifth of the weight. `core/maths.rs` works out all lines of a page together, as letters may have their value in another.
+`core/sums.rs` puts the answers on the page: an answer is a text with the number of its line in `of`. It goes when the line does, is no step of its own for undo, and
+does not come back once somebody has removed it.
+
+A bar from before there was a whiteboard gets its island once. `board` in the settings of the bar remembers that, so taken off, it stays off.
+
 ## Uninstalling
 
 Windows has a list of apps and a list of uninstallers, and nothing that ties one to the other. `core/removal.rs` does, by the name without its
@@ -314,6 +336,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 |---|---|
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `connections.json` | the connections you keep, without passwords |
+| `whiteboard-pages.json`, `whiteboard.json` | the pages of the whiteboard, and what it draws with |
 | `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
@@ -330,7 +353,8 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 - `smooth --try` starts beside the taskbar and takes no keys.
 - `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`…
+  `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `update`, `updating`, `widget-board`,
+  `whiteboard-`, `whiteboard-dark`, `whiteboard-chosen`, `whiteboard-screen`, `whiteboard-maths`…
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.

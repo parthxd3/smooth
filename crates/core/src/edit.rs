@@ -119,6 +119,15 @@ impl TextBox {
         let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
         self.replace(a, b, &clean);
     }
+    /// The same where several lines are welcome.
+    pub fn insert_lines(&mut self, s: &str) {
+        const MOST: usize = 5000;
+        let clean = s.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    ");
+        let (a, b) = self.selection();
+        let room = MOST.saturating_sub(self.len() - (b - a));
+        let clean: String = clean.chars().filter(|c| *c == '\n' || !c.is_control()).take(room).collect();
+        self.replace(a, b, &clean);
+    }
     fn to(&self, m: Move) -> usize {
         let c: Vec<char> = self.text.chars().collect();
         let mut i = self.caret;
@@ -193,6 +202,15 @@ impl TextBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn several_lines_where_they_are_welcome() {
+        let mut t = TextBox::new("ab");
+        t.place(1, false);
+        t.insert_lines("1\r\n2\t\u{7}3\r");
+        assert_eq!((t.text.as_str(), t.caret), ("a1\n2    3\nb", 10));
+        t.insert_lines(&"x".repeat(9000));
+        assert_eq!(t.len(), 5000);
+    }
     #[test]
     fn a_new_name_keeps_the_ending() {
         for (name, want) in [("übung.tar.gz", "übung.tar"), ("folder", "folder"), (".profile", ".profile"), ("", "")] {

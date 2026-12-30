@@ -48,6 +48,9 @@ pub enum Target {
     Lights,
     /// The window for SSH, files elsewhere and serial ports.
     Connections,
+    Whiteboard,
+    /// The screen as it is, to draw on.
+    Draw,
     Replay,
     Picture,
     Snap(Snap),
@@ -69,7 +72,7 @@ pub enum Target {
 
 /// The names that are understood instead of a program, for the settings to list.
 pub const NAMES: &str =
-    "start, search, quick, clipboard, notifications, home, weather, todo, screen time, colour picker, on top, focus, mute microphone, join meeting, change text, phone, desktop, settings, next screen, capture, record, lights, connections, save replay, screen picture, snap left, snap right, snap centre, zone …, workspace …, volume 30, mute, unmute, quiet on, quiet off, dark, light, output …, profile …";
+    "start, search, quick, clipboard, notifications, home, weather, todo, screen time, colour picker, on top, focus, mute microphone, join meeting, change text, phone, desktop, settings, next screen, capture, record, lights, connections, whiteboard, draw on screen, save replay, screen picture, snap left, snap right, snap centre, zone …, workspace …, volume 30, mute, unmute, quiet on, quiet off, dark, light, output …, profile …";
 
 fn key(name: &str) -> Option<(u16, String)> {
     let n = name.to_ascii_lowercase();
@@ -192,6 +195,8 @@ pub fn target(s: &str) -> Target {
         "record" => Target::Record,
         "lights" => Target::Lights,
         "connections" => Target::Connections,
+        "whiteboard" | "board" => Target::Whiteboard,
+        "draw on screen" | "draw on the screen" | "draw" => Target::Draw,
         "save replay" | "replay" => Target::Replay,
         "screen picture" | "screenshot" => Target::Picture,
         n => match n.strip_prefix("snap ").and_then(snap) {

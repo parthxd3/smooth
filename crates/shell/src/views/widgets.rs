@@ -69,9 +69,76 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
             }
+            Island::Board => (376.0, (PAD * 2.0 + 30.0 + BOARD_TALL).min(max)),
             _ => (300.0, 200.0),
         },
         _ => (300.0, 200.0),
+    }
+}
+
+/// What is under the heading of the whiteboard's panel.
+const BOARD_TALL: f32 = 2.0 * 46.0 + 8.0 + 42.0 + 42.0 + 2.0 * 66.0 + 4.0 * 38.0;
+/// The whiteboard: open it, and choose what it draws with and on.
+fn board(ui: &mut Ui, mut a: Rect) {
+    use crate::board::*;
+    use smooth_core::board::{ink, Ground, Options, Paper, Tool, INKS, WIDTHS};
+    let (o, c) = (ui.st.board.clone(), ui.c);
+    let with = |f: &dyn Fn(&mut Options)| {
+        let mut o = o.clone();
+        f(&mut o);
+        Act::Draw(o)
+    };
+    title(ui, &mut a, tr("Whiteboard"), "", Some(Page::Bar));
+    ui.button(a.cut_top(46.0).inset(0.0, 4.0), Some(g::BOARD), tr("Open the whiteboard"), Kind::Primary, Act::Board(false));
+    ui.button(a.cut_top(46.0).inset(0.0, 4.0), Some(g::EDIT), tr("Draw on the screen"), Kind::Normal, Act::Board(true));
+    a.cut_top(8.0);
+    // Without words on them, they say what they are when pointed at.
+    let pick = |ui: &mut Ui, r: Rect, on: bool, label: &str, act: Act| {
+        let s = ui.spot(r, label, 10.0, act);
+        s.role = Role::Radio(on);
+        s.tip = Some(label.to_string());
+    };
+    let row = a.cut_top(42.0).inset(0.0, 3.0);
+    for (t, r) in Tool::ALL.into_iter().zip(row.columns(Tool::ALL.len(), 0.0)) {
+        let (on, r) = (o.tool == t, r.inset(1.0, 1.0));
+        if on {
+            ui.p.fill(r, 10.0, c.accent);
+        }
+        tool_icon(ui.p, t, r, if on { c.on_accent } else { c.text });
+        pick(ui, r, on, tool_name(t), with(&|o| o.tool = t));
+    }
+    let mut row = a.cut_top(42.0).inset(0.0, 5.0);
+    let widths = row.cut_right(5.0 * 26.0);
+    for (n, r) in (0..INKS).zip(row.columns(INKS as usize, 0.0)) {
+        let dark = o.ground.dark();
+        ink_icon(ui.p, &c, ink(n, dark), o.ink == n, r);
+        pick(ui, r, o.ink == n, ink_name(n, dark), with(&|o| o.ink = n));
+    }
+    for (n, r) in (0u8..).zip(widths.columns(WIDTHS.len(), 0.0)) {
+        let on = o.width == n;
+        if on {
+            ui.p.fill(r.inset(0.5, 0.5), 9.0, c.accent);
+        }
+        width_icon(ui.p, n, r, if on { c.on_accent } else { c.text });
+        pick(ui, r, on, &format!("{} {}", tr("Thickness"), n + 1), with(&|o| o.width = n));
+    }
+    let paper: Vec<_> = Paper::ALL.into_iter().map(|p| (paper_name(p).to_string(), o.paper == p, with(&|o| o.paper = p))).collect();
+    let ground: Vec<_> = Ground::ALL.into_iter().map(|g| (ground_name(g).to_string(), o.ground == g, with(&|o| o.ground = g))).collect();
+    for (label, items) in [(tr("Paper"), paper), (tr("Board"), ground)] {
+        let mut r = a.cut_top(66.0);
+        ui.text(label, r.cut_top(24.0), 12.5, 400, c.dim);
+        ui.segments(r.cut_top(36.0), &items);
+    }
+    let all = [
+        (tr("Neat shapes"), o.neat, with(&|o| o.neat ^= true)),
+        (tr("Steady hand"), o.steady, with(&|o| o.steady ^= true)),
+        (tr("Fill shapes"), o.fill, with(&|o| o.fill ^= true)),
+        (tr("Solve maths"), o.maths, with(&|o| o.maths ^= true)),
+    ];
+    for (label, on, act) in all {
+        let r = a.cut_top(38.0);
+        ui.text(label, r, 13.0, 400, c.text);
+        ui.toggle(r, 0.0, 10.0, on, label, act);
     }
 }
 
@@ -335,6 +402,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
         }
+        Island::Board => board(ui, a),
         Island::Jots => {
             title(ui, &mut a, tr("Quick notes"), &if st.jots.is_empty() { String::new() } else { st.jots.len().to_string() }, None);
             ui.field(a.cut_top(36.0), Field::Jot, tr("Write a note"), Some(g::ADD), 13.0);
