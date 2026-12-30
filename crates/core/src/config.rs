@@ -111,6 +111,8 @@ pub enum Island {
     Jots,
     /// The first line of what a command of one's own says.
     Script,
+    /// What plugins say.
+    Plugins,
     Tray,
     ShowDesktop,
 }
@@ -132,6 +134,7 @@ impl Island {
         Island::Battery,
         Island::Jots,
         Island::Script,
+        Island::Plugins,
         Island::Tray,
         Island::ShowDesktop,
     ];
@@ -181,6 +184,17 @@ pub struct Desk {
     pub widgets: Vec<Placed>,
 }
 
+impl SearchCfg {
+    /// The names that turn into their texts wherever they are typed.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.snippets.iter().filter(|_| self.expand).filter_map(|l| snippet(l)).map(|s| s.0)
+    }
+    /// The text with that place among them, with its lines apart.
+    pub fn text(&self, n: usize) -> Option<String> {
+        self.snippets.iter().filter_map(|l| snippet(l)).nth(n).map(|s| s.1.replace("\\n", "\n"))
+    }
+}
+
 /// A line of the snippets as its name and its text.
 pub fn snippet(line: &str) -> Option<(&str, &str)> {
     let (name, text) = line.split_once('=')?;
@@ -198,9 +212,13 @@ pub struct Config {
     pub weather: WeatherCfg,
     pub search: SearchCfg,
     pub alerts: Alerts,
+    pub spaces: crate::spaces::SpacesCfg,
+    pub auto: crate::auto::AutoCfg,
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub words: crate::ask::Words,
+    pub plugins: crate::plug::PlugCfg,
     pub desk: Desk,
     pub capture: Capture,
     pub mouse: Mouse,
@@ -421,6 +439,8 @@ pub struct SearchCfg {
     pub all_apps: bool,
     /// Texts to have at hand, each a line such as `sig = Kind regards, Ola`: typing the name in Start copies the text.
     pub snippets: Vec<String>,
+    /// Typing `;sig` in any program puts the text there.
+    pub expand: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -433,6 +453,11 @@ pub struct Alerts {
     pub agents: Agents,
     /// Screenshots wait in the pill for a moment, to be dragged somewhere.
     pub shots: bool,
+    /// So do finished downloads.
+    pub downloads: bool,
+    /// Say so when the battery is charged to this, or down to this. 0 for never.
+    pub battery_high: u32,
+    pub battery_low: u32,
     pub muted: Vec<String>,
     /// Do not disturb by the clock: from one minute of the day until another, also over midnight.
     pub quiet_hours: bool,
@@ -586,6 +611,8 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// Take the tracking out of addresses that are copied.
+    pub clean_links: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -684,12 +711,26 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, snippets: vec![] }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, snippets: vec![], expand: true }
     }
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![], quiet_hours: false, quiet_from: 22 * 60, quiet_to: 7 * 60 }
+        Self {
+            do_not_disturb: false,
+            in_pill: true,
+            codes: true,
+            seconds: 6,
+            agents: Agents::Off,
+            shots: true,
+            downloads: true,
+            battery_high: 80,
+            battery_low: 20,
+            muted: vec![],
+            quiet_hours: false,
+            quiet_from: 22 * 60,
+            quiet_to: 7 * 60,
+        }
     }
 }
 impl Default for Games {
@@ -704,7 +745,7 @@ impl Default for Capture {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: true, clean_links: false }
     }
 }
 
@@ -750,9 +791,13 @@ impl Config {
             weather: section(&t, "weather"),
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
+            spaces: section(&t, "spaces"),
+            auto: section(&t, "auto"),
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            words: section(&t, "words"),
+            plugins: section(&t, "plugins"),
             desk: section(&t, "desk"),
             capture: section(&t, "capture"),
             mouse: section(&t, "mouse"),
@@ -792,6 +837,10 @@ impl Config {
         self.general.shortcuts.retain(|l| crate::binds::parse(l).is_some_and(|b| keys.insert((b.mods, b.vk))));
         let mut short = std::collections::HashSet::new();
         self.search.snippets.retain(|l| snippet(l).is_some_and(|s| short.insert(s.0.to_lowercase())));
+        self.spaces.repair();
+        self.auto.rules.retain(|l| crate::auto::rule(l).is_some());
+        self.alerts.battery_high = self.alerts.battery_high.min(100);
+        self.alerts.battery_low = self.alerts.battery_low.min(100);
         self.bar.script_every = self.bar.script_every.clamp(5, 3600);
         self.capture.fps = self.capture.fps.clamp(15, 144);
         self.capture.quality = self.capture.quality.min(2);
@@ -878,6 +927,7 @@ mod tests {
     #[test]
     fn shortcuts_and_profiles_are_kept_and_tidied() {
         let mut c = Config::default();
+        c.auto.rules = vec!["headphones = volume 30".into(), "nonsense".into()];
         c.general.shortcuts = vec!["Win+Alt+T = wt.exe".into(), "nonsense".into(), "win+alt+t = notepad.exe".into(), "Win+K = home".into()];
         c.bar.profiles = vec![
             Profile { name: "Work".into(), order: vec![Island::Cpu, Island::Pill], ..Default::default() },
@@ -888,6 +938,7 @@ mod tests {
         assert_eq!(c.general.shortcuts, ["Win+Alt+T = wt.exe", "Win+K = home"]);
         assert_eq!(c.bar.profiles.len(), 1);
         let back = Config::parse(&toml::to_string(&c).unwrap());
+        assert_eq!(back.auto.rules, ["headphones = volume 30"]);
         assert_eq!((back.general.shortcuts, back.bar.profiles), (c.general.shortcuts, c.bar.profiles));
     }
     #[test]
@@ -920,6 +971,11 @@ mod tests {
         c.bar.pins = Some(vec!["a".into()]);
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         c.bar.floating_panels = true;
+        // Nothing leaves the computer and nothing of others runs before somebody has said so.
+        assert!(!c.words.on && c.plugins.on.is_empty());
+        c.words = crate::ask::Words { on: true, into: "Polski".into(), ..c.words };
+        c.plugins.on.push("hello".into());
+        c.bar.order.push(Island::Plugins);
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);

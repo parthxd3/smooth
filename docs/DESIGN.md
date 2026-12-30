@@ -154,6 +154,33 @@ mouse from ours, or the bar would stand still for as long. Only copying is offer
 The picture on the pointer is ours: Windows draws one only over programs that ask for it, and none on the way there. It leans back from the way it
 goes, and a screenshot that nobody took flies back into the pill.
 
+## Things that wait
+
+Many of the small helpers would be easy with a timer. None of them has one.
+
+- **Downloads**: Windows says when a name changes in the folder (`platform/landing.rs`). A download is complete when a browser gives it its real name.
+- **Texts at hand** are recognised by the thread of the keyboard hook (`core/typed.rs`). It remembers the word after a semicolon and nothing else, and without such
+  texts it does not look. A dead key that has begun is left alone.
+- **Automations** compare how things are with how they were (`core/auto.rs`) whenever the shell hears of a change anyway. Only a time of day has an appointment.
+- **Rules for apps** are applied to windows that are new, once; what somebody does with the window later is theirs.
+- **Plugins** and the command of one's own are asked while the bar can be seen, never while it is hidden or a game runs.
+- **Free up space** looks when the page opens, in several folders at a time.
+
+## The phone
+
+`platform/phone.rs` is a web server of a few hundred lines that exists as long as the panel does: `App::drop_panel` ends it, whichever way the panel goes.
+It listens on the one address of the local network, not on all of them. The address in the code has 22 random characters, and a request without them gets
+nothing, not even a hint. The name of the host is compared as well, so a page elsewhere cannot talk to it through the browser of the phone. Names of files lose
+everything that could lead out of the folder, and a file has another name until it is complete. There is no encryption: a certificate the phone does not know would
+only teach people to click warnings away. The panel says so by asking for a network one trusts.
+
+## Claude
+
+One click sends one text, and `App::ask` is the only place that does. It speaks to the Messages API over WinHTTP like everything else here; the
+official library for Rust needs an asynchronous runtime, a newer compiler and a C compiler, for one request. A text that is too long is refused, never cut in silence.
+If the model declines, the API may answer with another one (`fallbacks`). The key is kept with DPAPI, so only this user on this computer can read it.
+What the model says is text: it is shown, copied or pasted, and never followed.
+
 ## Taskbar
 
 1. `hide` writes the current state of the taskbar to `taskbar.txt`, then sets it to hide itself and hides its windows. While the file
@@ -292,6 +319,8 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `timer.json` | there only during an update: the timer that was running |
 | `update.json` | which version ran last, and which one you have been told about |
+| `claude.key` | the key for the Claude API, encrypted by Windows |
+| `plugins` | one folder for each plugin |
 | `claude.json` | the last plan limits Claude Code reported |
 | `crash.txt` | the last panic, if there was one; it is not sent anywhere |
 
@@ -310,6 +339,8 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 ## Left out on purpose
 
-- An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
+- An assistant to chat with: not before 1.0. It needs a renderer for answers and a good reason to be in a shell. Changing a selected text is something
+  else: it begins and ends in the program one is working in.
+- Plugins inside the shell: a mistake in one would take the bar along. They are programs of their own.
 - FTP over TLS: whoever can choose has SFTP.
 - Replacing Win+Tab and virtual desktops: Windows has no public interface for them.

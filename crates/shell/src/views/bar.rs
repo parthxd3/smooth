@@ -74,7 +74,11 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
-        s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
+        s.take = match st.pill() {
+            Pill::Shot if i == Island::Pill => st.shot.map(|s| s.id),
+            Pill::Got if i == Island::Pill => Some(GOT),
+            _ => None,
+        };
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
@@ -133,6 +137,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
+            Pill::Got => (tr("Downloaded").into(), Act::Open(What::Look(st.got.as_ref()?.path.clone()))),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -152,6 +157,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Script => Some((tr("Your command").to_string(), Act::Script)),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Status | Island::Apps | Island::Tray => None,
+        Island::Plugins if st.chips().next().is_some() => None,
+        Island::Plugins => Some((tr("Plugins").into(), Act::Open(What::Settings(Page::Auto)))),
     }
 }
 
@@ -338,7 +345,11 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
             let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
             chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                if !st.in_use.microphone.is_empty() {
+                // Who switched it off wants to know that it still is, call or not.
+                if st.sound.mic_off == Some(true) {
+                    f.icon(g::MIC_OFF, 13.0, c.bad);
+                    f.gap(7.0);
+                } else if !st.in_use.microphone.is_empty() {
                     f.icon(g::MIC, 13.0, c.warn);
                     f.gap(7.0);
                 }
@@ -497,6 +508,27 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.text(tr("Your command"), 12.5, 400, c.dim);
             } else {
                 f.text(if st.script.is_empty() { "…" } else { &st.script }, 12.5, 600, c.text);
+            }
+        }
+        Island::Plugins => {
+            f.gap(-6.0);
+            for (n, (id, k, chip)) in st.chips().enumerate() {
+                let from = f.x;
+                f.gap(if n == 0 { 6.0 } else { 9.0 });
+                let said = st.said.get(&(id.to_string(), k)).filter(|s| !s.is_empty()).map_or("…", String::as_str);
+                f.text(said, 12.5, 600, c.text);
+                f.gap(9.0);
+                let r = rect(from, 4.0, f.x - from, f.h - 8.0);
+                if let Some(ui) = &mut f.ui {
+                    let id = id.to_string();
+                    let s = ui.spot(r, &chip.name, 14.0, deed(move |a| a.click_chip(&id, k)));
+                    s.alt = Act::Open(What::Menu(Menu::Bar));
+                    s.detail = said.into();
+                }
+            }
+            if st.chips().next().is_none() {
+                f.gap(6.0);
+                f.text(tr("Plugins"), 12.5, 400, c.dim);
             }
         }
         Island::Jots => {
@@ -781,6 +813,19 @@ fn pill(f: &mut Flow, st: &State) {
             });
             f.gap(20.0);
         }
+        Pill::Got => {
+            let Some(item) = st.thing(GOT) else { return };
+            f.gap(9.0);
+            f.add(30.0, |ui, r| super::clips::tile(ui, &item, r.center(30.0, 30.0), 8.0));
+            f.gap(11.0);
+            let (title, sub) = (super::clips::title(&item), tr("Downloaded, drag it anywhere"));
+            let w = f.sh.measure(&title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
+            f.add(w.min(250.0), |ui, r| {
+                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+            });
+            f.gap(20.0);
+        }
         Pill::Code => {
             let Some(k) = &st.code else { return };
             f.gap(18.0);
@@ -814,6 +859,15 @@ fn pill(f: &mut Flow, st: &State) {
             f.add(w, |ui, r| ui.text(&title, r, 13.0, 600, c.text));
             f.gap(8.0);
             f.text(&if min > 0 { tr("in {}").replace("{}", &format!("{min} {}", tr("min"))) } else { tr("now").to_string() }, 12.5, 400, c.dim);
+            if st.meeting(600).is_some_and(|e| e.start == start) {
+                f.gap(10.0);
+                let w = f.sh.measure(tr("Join"), 13.0, 600, None).0.ceil() + 26.0;
+                f.add(w, |ui, r| {
+                    ui.button(r.center(w, 30.0), None, tr("Join"), Kind::Primary, deed(|a| a.join()));
+                });
+                f.gap(8.0);
+                return;
+            }
             f.gap(18.0);
         }
     }

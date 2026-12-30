@@ -390,6 +390,22 @@ pub fn resize(h: isize, up: bool) {
         }
     }
 }
+/// Put a window in a part of a screen given in percent; without one it is the screen it is on.
+pub fn put_in(h: isize, part: [f32; 4], on: Option<isize>) -> bool {
+    put_on(h, |work| smooth_core::spaces::part(work, part), on.map(|m| HMONITOR(m as _)), false)
+}
+pub fn maximise_on(h: isize, on: Option<isize>) -> bool {
+    unsafe { GetWindowLongW(hwnd(h), GWL_STYLE) as u32 & WS_MAXIMIZEBOX.0 != 0 && snap_on(h, Snap::Centre, on.map(|m| HMONITOR(m as _)), true) }
+}
+pub fn screen_of(h: isize) -> isize {
+    unsafe { id_of(MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONEAREST)) }
+}
+/// A screen without the bar: x, y, width and height.
+pub fn work_area(monitor: isize) -> Option<(i32, i32, i32, i32)> {
+    let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let r = unsafe { GetMonitorInfoW(HMONITOR(monitor as _), &mut i) }.as_bool().then_some(i.rcWork)?;
+    Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+}
 /// Let go of at the edge of a screen: half of that screen, or with `None` all of it.
 pub fn dropped(h: isize, x: i32, y: i32, s: Option<Snap>) -> bool {
     unsafe {
@@ -403,6 +419,9 @@ pub fn snap(h: isize, s: Snap) -> bool {
     snap_on(h, s, None, false)
 }
 fn snap_on(h: isize, s: Snap, on: Option<HMONITOR>, maximized: bool) -> bool {
+    put_on(h, |work| smooth_core::layout::snap(work, s), on, maximized)
+}
+fn put_on(h: isize, to: impl Fn(Rect) -> Rect, on: Option<HMONITOR>, maximized: bool) -> bool {
     unsafe {
         let w = hwnd(h);
         if GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0 {
@@ -413,7 +432,7 @@ fn snap_on(h: isize, s: Snap, on: Option<HMONITOR>, maximized: bool) -> bool {
         if !GetMonitorInfoW(m, &mut i).as_bool() {
             return false;
         }
-        let seen = smooth_core::layout::snap(from(i.rcWork), s);
+        let seen = to(from(i.rcWork));
         // The edges a window is resized by cannot be seen, and belong to it all the same. They are measured where
         // that is possible; a maximised or minimised window has none at the moment, so there they are what Windows gives one.
         let (mut r, mut q) = (RECT::default(), RECT::default());

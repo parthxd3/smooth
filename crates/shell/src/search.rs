@@ -88,10 +88,51 @@ pub fn pins_changed(st: &mut State) {
         h.more = more.unwrap_or(std::mem::take(&mut h.more));
     }
 }
+/// What can be done with a file, the most likely first.
+pub fn with_file(path: &str) -> Vec<(char, &'static str, Act)> {
+    let p = path.to_string();
+    let with = |f: fn(&mut crate::app::App, String)| {
+        let p = p.clone();
+        deed(move |a| f(a, p.clone()))
+    };
+    use crate::app::App;
+    use smooth_platform::fileops::{self, Job};
+    let mut v = vec![
+        (g::SEARCH, tr("Preview"), Act::Open(What::Look(p.clone()))),
+        (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone())),
+        (g::COPY, tr("Copy"), with(App::copy_file)),
+        (g::EDIT, tr("Rename"), with(App::begin_rename)),
+        (g::APPS, tr("More…"), Act::Open(What::Menu(Menu::File(p.clone())))),
+        (g::COPY, tr("Copy to…"), with(|a, p| a.carry_file(p, Job::CopyTo))),
+        (g::RIGHT, tr("Move to…"), with(|a, p| a.carry_file(p, Job::MoveTo))),
+        (g::DOWNLOAD, tr("Pack as ZIP"), with(App::zip_file)),
+        (g::PASTE, tr("Copy the path"), Act::Copy(p.clone())),
+        (g::PHONE, tr("Send to the phone"), with(|a, p| a.open_phone(smooth_platform::phone::Offer { files: vec![p], text: None }))),
+        (g::DELETE, tr("Move to the Recycle Bin"), with(App::recycle_file)),
+    ];
+    if std::path::Path::new(path).is_dir() {
+        v.retain(|x| x.0 != g::PHONE);
+    }
+    if !std::path::Path::new(path).is_dir() {
+        v.insert(
+            5,
+            (
+                g::WINDOW,
+                tr("Open with…"),
+                deed(move |a| {
+                    a.expect();
+                    a.close(false);
+                    fileops::open_with(&p);
+                }),
+            ),
+        );
+    }
+    v
+}
 pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     let dir = std::path::Path::new(&f.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let mut h = hit(&f.name, &dir, IconRef::File(f.path.clone()), if f.folder { tr("Folder") } else { tr("File") }, Act::Url(f.path.clone()), 60);
-    h.more = vec![(g::FOLDER, tr("Show in folder"), Act::Reveal(f.path.clone())), (g::COPY, tr("Copy the path"), Act::Copy(f.path.clone()))];
+    h.more = with_file(&f.path).into_iter().take(5).collect();
     h
 }
 
@@ -119,6 +160,32 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         let Some((name, text)) = smooth_core::config::snippet(line) else { continue };
         if let Some(s) = search::score(q, name) {
             v.push(hit(name, text, IconRef::Glyph(g::PASTE), tr("Text at hand"), Act::Copy(text.to_string()), s + 60));
+        }
+    }
+    for (n, x) in st.spaces.iter().enumerate() {
+        if let Some(s) = search::score(q, &x.name) {
+            let mut h = hit(&x.name, "", IconRef::Glyph(g::APPS), tr("Workspace"), deed(move |a| a.open_space(n, false)), s + 70);
+            h.more = vec![(g::DOWN, tr("Open and minimise the others"), deed(move |a| a.open_space(n, true)))];
+            v.push(h);
+        }
+    }
+    for d in &st.drives {
+        let name = crate::handy::drive_name(d);
+        if let Some(s) = search::score(q, &name).or_else(|| search::score(q, tr("Unplug safely"))).or_else(|| search::score(q, "eject usb")) {
+            let d = d.clone();
+            v.push(hit(&name, tr("Unplug safely"), IconRef::Glyph(g::EJECT), tr("Command"), deed(move |a| a.eject(d.clone())), s + 60));
+        }
+    }
+    if let Some((e, s)) = st.meeting(3600).and_then(|e| Some((e, search::score(q, &e.title).or_else(|| search::score(q, tr("Join")))?))) {
+        v.push(hit(&e.title, tr("Join"), IconRef::Glyph(g::VIDEO), tr("Agenda"), deed(|a| a.join()), s + 60));
+    }
+    for p in st.plugins.iter().filter(|p| st.cfg.plugins.on.contains(&p.id)) {
+        for (n, c) in p.command.iter().enumerate() {
+            if let Some((s, rest)) = smooth_core::plug::asked(c, q) {
+                let (id, rest) = (p.id.clone(), rest.to_string());
+                let title = if rest.is_empty() { c.name.clone() } else { format!("{}: {rest}", c.name) };
+                v.push(hit(&title, &p.name, IconRef::Glyph(g::CODE), tr("Plugin"), deed(move |a| a.run_plugin(&id, n, &rest)), s));
+            }
         }
     }
     let words: Vec<&str> = q.split_whitespace().collect();
@@ -154,7 +221,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 30] = [
+    let commands: [(&'static str, char, Act); 32] = [
+        ("Phone", g::PHONE, deed(|a| a.open_phone(Default::default()))),
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -162,6 +230,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Shut down", g::POWER, Act::Session(Session::ShutDown)),
         ("Sign out", g::SIGN_OUT, Act::Session(Session::SignOut)),
         ("Focus", g::FOCUS, Act::Focus),
+        ("Microphone on or off", g::MIC, Act::MicOff),
         ("Quick settings", g::SETTINGS, Act::Open(What::Quick(Quick::Main))),
         ("Screenshot", g::PICTURE, Act::Url("ms-screenclip:".into())),
         ("Clipboard", g::STASH, Act::Open(What::Clips)),

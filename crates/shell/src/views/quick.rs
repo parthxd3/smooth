@@ -195,6 +195,17 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let mut volume = a.cut_top(38.0);
     let button = volume.cut_right(38.0);
     volume.cut_right(6.0);
+    if let Some(off) = st.sound.mic_off {
+        let b = volume.cut_right(38.0);
+        volume.cut_right(6.0);
+        if off {
+            ui.p.fill(b, 19.0, c.bad.alpha(0.22));
+        }
+        let label = tr("Microphone");
+        let s = ui.icon_button(b, if off { g::MIC_OFF } else { g::MIC }, label, Act::MicOff);
+        s.role = Role::Toggle(!off);
+        s.tip = Some(if off { tr("Microphone is off") } else { tr("Microphone is on") }.into());
+    }
     ui.slider(volume, if st.sound.muted { 0.0 } else { st.sound.volume }, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
     a.cut_top(10.0);
 
@@ -463,8 +474,18 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
         ui.spot(i, &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }), 9.0, Act::MuteApp(s.exe.clone(), !s.muted)).role = Role::Toggle(s.muted);
         r.cut_left(12.0);
         let mut top = r.cut_top(24.0);
+        if st.sound.devices.len() > 1 && !s.exe.is_empty() {
+            let b = ui.icon_button(top.cut_right(26.0).center(24.0, 24.0), g::MORE, tr("Play through"), Act::Open(What::Menu(Menu::Output(s.exe.clone()))));
+            b.tip = Some(tr("Play through").into());
+        }
         ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, top.cut_right(64.0), 11.5, 400, c.dim);
+        // An output of its own is worth a word.
+        let own = st.sound.devices.iter().find(|d| d.id.eq_ignore_ascii_case(&s.device)).map_or("", |d| d.name.as_str());
+        let w = ui.p.measure(&name, 12.5, 600).min(top.w);
         ui.text(&name, top, 12.5, 600, c.text);
+        if !own.is_empty() && top.w - w > 50.0 {
+            ui.text(own, rect(top.x + w + 8.0, top.y, top.w - w - 8.0, top.h), 11.5, 400, c.accent);
+        }
         let line = r.cut_top(18.0);
         let v = if s.muted { 0.0 } else { s.volume };
         let b = rect(line.x, line.cy() - 3.0, line.w, 6.0);
@@ -491,7 +512,7 @@ mod tests {
         st.mixer = true;
         assert_eq!(size(&st, ctx, Quick::Main), closed);
         assert_eq!(session_height(&st), 56.0);
-        st.sound.sessions = vec![smooth_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true }; 10];
+        st.sound.sessions = vec![smooth_platform::audio::Session { volume: 0.5, playing: true, ..Default::default() }; 10];
         assert_eq!(size(&st, ctx, Quick::Main), closed);
         assert_eq!(session_height(&st), 560.0);
     }

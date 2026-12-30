@@ -50,11 +50,14 @@ pub enum Ev {
     Clipboard,
     Settings(u32),
     Display,
+    /// A drive has come or gone.
+    Drives,
     /// Woke up from sleep.
     Resumed,
     /// The screen went on or off, or the session was locked or unlocked.
     Visible(bool),
     Power,
+    Locked(bool),
     Explorer,
     /// Explorer reported that appbar positions changed (`ABN_POSCHANGED`).
     Strip,
@@ -244,6 +247,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
             WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
+            // DBT_DEVICEARRIVAL and DBT_DEVICEREMOVECOMPLETE.
+            WM_DEVICECHANGE if matches!(w.0, 0x8000 | 0x8004) => push(Ev::Drives),
             WM_POWERBROADCAST => match w.0 as u32 {
                 PBT_APMRESUMEAUTOMATIC => push(Ev::Resumed),
                 PBT_POWERSETTINGCHANGE => {
@@ -255,8 +260,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 _ => push(Ev::Power),
             },
             WM_WTSSESSION_CHANGE => match w.0 as u32 {
-                WTS_SESSION_LOCK => push(Ev::Visible(false)),
-                WTS_SESSION_UNLOCK => push(Ev::Visible(true)),
+                WTS_SESSION_LOCK => {
+                    push(Ev::Visible(false));
+                    push(Ev::Locked(true));
+                }
+                WTS_SESSION_UNLOCK => {
+                    push(Ev::Visible(true));
+                    push(Ev::Locked(false));
+                }
                 _ => {}
             },
             WM_QUERYENDSESSION => {

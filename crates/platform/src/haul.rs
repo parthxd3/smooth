@@ -16,6 +16,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub static DRAG: AtomicBool = AtomicBool::new(false);
 /// Win and the wheel change the volume.
 pub static WHEEL: AtomicBool = AtomicBool::new(false);
+/// There are zones: Shift shows them while a window is carried.
+pub static ZONES: AtomicBool = AtomicBool::new(false);
 pub fn wanted() -> bool {
     DRAG.load(Relaxed) || WHEEL.load(Relaxed)
 }
@@ -37,6 +39,7 @@ struct Haul {
     place: Rect,
     left: bool,
     moved: bool,
+    zones: bool,
 }
 #[derive(Default)]
 struct Mouse {
@@ -171,7 +174,7 @@ fn begin(h: isize, at: POINT, moves: bool) -> Option<Haul> {
         if !moves && (IsZoomed(w).as_bool() || GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0) {
             return None;
         }
-        Some(Haul { h, grip: (!moves).then(|| grip(place, (at.x as f32, at.y as f32))), from: at, place, left: moves, moved: false })
+        Some(Haul { h, grip: (!moves).then(|| grip(place, (at.x as f32, at.y as f32))), from: at, place, left: moves, moved: false, zones: false })
     }
 }
 impl Haul {
@@ -230,6 +233,11 @@ pub fn message(m: &MSG) {
             });
             if let Some(mut h) = haul {
                 h.to(at);
+                let zones = h.moved && h.grip.is_none() && ZONES.load(Relaxed) && down(VK_SHIFT);
+                if zones || h.zones {
+                    keys::claim(Some(Key::Zones(zones.then_some((at.x, at.y)))));
+                }
+                h.zones = zones;
                 MOUSE.with_borrow_mut(|m| _ = m.haul.get_or_insert(h));
             }
         }

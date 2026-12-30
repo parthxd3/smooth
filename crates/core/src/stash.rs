@@ -70,6 +70,23 @@ impl Sort {
     pub const ALL: [Sort; 4] = [Sort::All, Sort::Pictures, Sort::Texts, Sort::Files];
 }
 
+/// Several things as one: texts below each other, files and pictures side by side. Files do not go into a text.
+pub fn together(all: &[&StashKind]) -> Option<StashKind> {
+    let texts: Vec<&str> = all.iter().filter_map(|k| if let StashKind::Text(t) | StashKind::Code { code: t, .. } = k { Some(t.trim_end_matches(['\r', '\n'])) } else { None }).collect();
+    if !texts.is_empty() {
+        return Some(StashKind::Text(texts.join("\r\n")));
+    }
+    let mut files: Vec<String> = vec![];
+    for k in all {
+        match k {
+            StashKind::Files(f) => files.extend(f.iter().cloned()),
+            StashKind::Image(p) => files.push(p.clone()),
+            _ => {}
+        }
+    }
+    (!files.is_empty()).then_some(StashKind::Files(files))
+}
+
 impl StashItem {
     /// The picture that stands for it: itself, or the first one among copied files.
     pub fn face(&self) -> Option<&str> {
@@ -279,6 +296,14 @@ fn images(v: &[StashItem]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn several_things_become_one() {
+        let (a, b) = (StashKind::Text("one\r\n".into()), StashKind::Text("two".into()));
+        let (f, p) = (StashKind::Files(vec!["a".into(), "b".into()]), StashKind::Image("c".into()));
+        assert_eq!(together(&[&a, &f, &b]), Some(StashKind::Text("one\r\ntwo".into())));
+        assert_eq!(together(&[&p, &f]), Some(StashKind::Files(vec!["c".into(), "a".into(), "b".into()])));
+        assert_eq!(together(&[]), None);
+    }
     #[test]
     fn one_flight_per_capture_not_one_per_clipboard_message() {
         let mut offers = ShotOffers::default();

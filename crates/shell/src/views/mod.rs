@@ -1,9 +1,11 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
+pub mod ask;
 pub mod bar;
 pub mod capture;
 pub mod clips;
 pub mod desk;
 pub mod home;
+pub mod look;
 pub mod menu;
 pub mod quick;
 pub mod settings;
@@ -74,6 +76,9 @@ pub fn title(st: &State, w: &What) -> String {
         What::Welcome(_) => smooth_core::APP.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Capture => tr("Capture").into(),
+        What::Look(_) => tr("Preview").into(),
+        What::Ask => tr("Change the text").into(),
+        What::Phone => tr("Phone").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
@@ -102,7 +107,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Agenda) | What::Widget(I::Agenda) => AGENDA | CLOCK,
         What::Island(I::Battery) | What::Widget(I::Battery) => POWER | CLOCK,
         What::Island(I::Jots) => LISTS,
-        What::Island(I::Script) | What::Widget(I::Script) => SCRIPT,
+        What::Island(I::Script | I::Plugins) | What::Widget(I::Script) => SCRIPT,
         What::Widget(I::Jots) => LISTS | EDIT | VIEW,
         What::Widget(_) => VIEW,
         What::Desk(g) => desk::topics(*g),
@@ -115,6 +120,8 @@ pub fn topics(w: &What) -> u32 {
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER | CAPTURE,
         What::Weather => WEATHER,
+        What::Look(_) => VIEW | EDIT | ICONS,
+        What::Ask | What::Phone => VIEW,
         What::Capture => CAPTURE | STATS | VIEW | ICONS,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
@@ -158,6 +165,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Island(I::Pill) => (
             match st.pill() {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+                Pill::Got => format!("g{}", st.got.as_ref().map_or("", |g| g.path.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
                 p => format!("{p:?}"),
@@ -197,6 +205,9 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
         What::Capture => capture::size(ctx),
+        What::Look(_) => look::size(ctx),
+        What::Ask => ask::size(ctx),
+        What::Phone => ask::phone_size(st),
     }
 }
 
@@ -251,6 +262,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
         What::Capture => capture::draw(ui),
+        What::Look(p) => look::draw(ui, p),
+        What::Ask => ask::draw(ui),
+        What::Phone => ask::phone(ui),
     }
 }
 
@@ -263,6 +277,7 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
         What::Update => update::body(ui),
+        What::Ask => ask::body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}
     }

@@ -387,6 +387,9 @@ impl App {
             return;
         };
         let place = place.unwrap();
+        if let (Button::Right, Act::Open(What::Menu(Menu::App(id)))) = (button, &spot.alt) {
+            self.ask_jumps(id);
+        }
         // A tray right-click hands focus over on release, after the click is confirmed.
         if button != Button::Right || !matches!(spot.alt, Act::TrayMenu(_)) {
             self.resume_tray_input(h);
@@ -720,7 +723,7 @@ impl App {
         let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
-        let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
+        let shown = if f.secret() { "•".repeat(t.len()) } else { t.text.clone() };
         t.place(sh.char_at(&shown, size, 400, x - left), select);
         self.dirty |= topic::EDIT;
     }
@@ -740,7 +743,7 @@ impl App {
             VK_C | VK_X | VK_INSERT if ctrl => {
                 let s = t.selected();
                 // A password is never copied out.
-                if !s.is_empty() && f != Field::WifiPassword {
+                if !s.is_empty() && !f.secret() {
                     clipboard::write(host, &clipboard::Clip::Text(s));
                     if k == VK_X {
                         t.insert("");
@@ -859,6 +862,15 @@ impl App {
                 if n > 0 {
                     self.st.selected = (self.st.selected + if k == VK_UP { n - 1 } else { 1 }) % n;
                     self.dirty |= topic::SEARCH;
+                }
+                return;
+            }
+            VK_F2 | VK_P if searching && (k == VK_F2 || ctrl) => {
+                if let Some(IconRef::File(p)) = self.st.results.get(self.st.selected).map(|h| h.icon.clone()) {
+                    self.open(What::Look(p), Some(self.here()), None);
+                    if k == VK_F2 {
+                        self.set_field(Some(Field::Rename));
+                    }
                 }
                 return;
             }
@@ -1120,6 +1132,8 @@ impl App {
             }
             Key::Picker => self.act(Act::ColorPicker, self.keyboard()),
             Key::FocusTimer => self.act(Act::Focus, self.keyboard()),
+            Key::MicOff => self.mic_off(),
+            Key::Expand(n, erase) => self.expand(n, erase),
             Key::OnTop => self.on_top(wins::foreground()),
             Key::Snap(n) => {
                 if let Some(s) = smooth_core::layout::Snap::KEYS.get(n as usize) {
@@ -1128,6 +1142,8 @@ impl App {
             }
             Key::Capture(t) => self.capture_key(t),
             Key::Raise(h) => wins::activate(h),
+            Key::Zones(at) => self.over_zones(at),
+            Key::Dropped(h, _, _) if self.drop_in_zone(h) => self.after(Tick::Windows, 200),
             Key::Dropped(h, x, y) => {
                 let screen = self.screens.iter().find(|s| s.m.id == smooth_platform::util::monitor_at(x, y)).map(|s| smooth_core::rect(s.m.x as f32, s.m.y as f32, s.m.w as f32, s.m.h as f32));
                 let to = screen.and_then(|r| smooth_core::layout::at_the_edge(r, (x as f32, y as f32)));
@@ -1144,10 +1160,11 @@ impl App {
                 self.st.sound.muted ^= true;
                 self.volume_shown();
             }
-            Key::Switch(back) => {
+            Key::Switch(back) | Key::SwitchApp(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    let of = matches!(k, Key::SwitchApp(_)).then(|| self.st.wins.iter().find(|w| w.hwnd == wins::foreground()).and_then(|w| self.st.owner.get(&w.hwnd))).flatten();
+                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).filter(|h| of.is_none() || self.st.owner.get(h) == of).collect();
                     self.st.switch = self.switch_all.clone();
                     self.st.selected = 0;
                     self.st.drafts.remove(&Field::Filter);

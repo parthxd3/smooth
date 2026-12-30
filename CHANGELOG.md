@@ -3,6 +3,32 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.9.0
+
+### New
+
+- Workspaces: remember which windows are open and where, under a name, with the files and sites that belong to them. One click, a shortcut
+  or a word in the search opens everything in its place and minimises the rest. Settings → Workspaces.
+- Zones of your own: divide the screen the way you like. Hold Win, drag a window and press Shift, and it goes into the zone under the pointer.
+- What the windows of an app always do: stay on top, open maximised, on a certain screen or in a certain zone. Right-click the app on the bar.
+- The microphone goes off for every program at once with Win+Shift+A, and the bar shows that it is off.
+- Right-click an app on the bar for its recent files and its own tasks, as on the taskbar of Windows.
+- Short texts you use often can be typed anywhere: a semicolon and the name, such as `;sig`, becomes the text.
+- Files you find can be previewed, renamed, copied, moved, packed and deleted without opening a folder.
+- Alt and the key above Tab switches between the windows of one app.
+- The sound of one program can go to another output than the rest.
+- USB drives can be unplugged safely from the bar. If something is still using one, Smooth says which program.
+- A meeting with a link shows a button to join it shortly before it begins.
+- A finished download appears in the pill, ready to be dragged anywhere.
+- The clipboard list can paste several things in a row, change capitals, tidy JSON and take the tracking out of links.
+- Automations: “when I plug in my headphones, open Spotify at 30 %”. Settings → Automations.
+- Free up space: old temporary files, the Recycle Bin, large files and apps you have not opened for months, in one place.
+- The battery says when it is charged enough and when it is nearly empty, and shows which apps used the most.
+- Your phone can send files and text to the computer and fetch them from it. Point its camera at a code; there is nothing to install.
+- Claude can summarise, correct, rewrite, shorten or translate a selected text. Off until you switch it on and give it a key of your own,
+  because the text leaves the computer.
+- Plugins add commands to the search and islands to the bar. Each is off until you switch it on. See the README.
+
 ## 0.8.0
 
 ### New

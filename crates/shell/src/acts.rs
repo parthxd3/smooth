@@ -38,11 +38,33 @@ impl App {
     }
     /// What a shortcut of the user's own leads to.
     pub fn shortcut(&mut self, n: usize) {
-        use smooth_core::binds::{parse, target, Target};
+        if let Some(b) = self.st.cfg.general.shortcuts.get(n).and_then(|l| smooth_core::binds::parse(l)) {
+            self.follow(&b.target);
+        }
+    }
+    /// Do what a shortcut or an automation leads to.
+    pub fn follow(&mut self, what: &str) {
+        use smooth_core::binds::{target, Target};
         use smooth_platform::keys::{Key, Take};
-        let Some(b) = self.st.cfg.general.shortcuts.get(n).and_then(|l| parse(l)) else { return };
         let front = wins::foreground();
-        match target(&b.target) {
+        match target(what) {
+            Target::Volume(v) => _ = self.to.audio.send(audio::Cmd::Volume(v as f32 / 100.0)),
+            Target::Mute(on) => {
+                if self.st.sound.muted != on {
+                    let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                }
+            }
+            Target::Quiet(on) => self.set(move |c| c.alerts.do_not_disturb = on),
+            Target::Dark(on) => self.set(move |c| c.look.theme = if on { smooth_core::config::Theme::Dark } else { smooth_core::config::Theme::Light }),
+            Target::Output(name) => match self.st.sound.devices.iter().find(|d| d.name.to_lowercase().contains(&name)).map(|d| d.id.clone()) {
+                Some(id) => self.act(Act::Output(id), self.keyboard()),
+                None => self.say(tr("No output"), &name),
+            },
+            Target::Profile(name) => {
+                if let Some(p) = self.st.cfg.bar.profiles.iter().find(|p| p.name.to_lowercase() == name).cloned() {
+                    self.set(move |c| c.bar.order.clone_from(&p.order));
+                }
+            }
             Target::Start => self.key(Key::Win),
             Target::Search => self.key(Key::Search),
             Target::Quick => self.key(Key::Quick),
@@ -55,6 +77,10 @@ impl App {
             Target::Picker => self.key(Key::Picker),
             Target::OnTop => self.key(Key::OnTop),
             Target::Focus => self.key(Key::FocusTimer),
+            Target::Mic => self.mic_off(),
+            Target::Meeting => self.join(),
+            Target::Words => self.change_selection(),
+            Target::Phone => self.open_phone(Default::default()),
             Target::Desktop => self.show_desktop(),
             Target::Settings => self.open(What::Settings(Page::General), Some(self.here()), None),
             Target::Capture => self.key(Key::Capture(Take::Panel)),
@@ -65,19 +91,26 @@ impl App {
             Target::Picture => self.key(Key::Capture(Take::Picture)),
             Target::NextScreen => self.act(Act::NextScreen(front), self.keyboard()),
             Target::Snap(s) => self.snap(front, s),
+            Target::Zone(z) => self.place_in_zone(front, &z),
+            Target::Space(s) => self.space_named(&s),
             Target::Open(what) => {
                 let (program, given) = smooth_core::binds::command(&what, |p| std::path::Path::new(p).exists());
                 if given.is_empty() {
                     self.act(Act::Url(program), self.keyboard());
                 } else {
-                    self.expect();
-                    self.close(false);
-                    util::thread("open", move || {
-                        util::run(&program, &given, false);
-                    });
+                    self.act(Act::Run(program, given), self.keyboard());
                 }
             }
         }
+    }
+    /// Switch the microphone off for every program, or on again, and say which.
+    pub fn mic_off(&mut self) {
+        let Some(off) = self.st.sound.mic_off.map(|off| !off) else { return self.say(tr("There is no microphone"), "") };
+        self.st.sound.mic_off = Some(off);
+        let _ = self.to.audio.send(audio::Cmd::MicOff(off));
+        let who: Vec<String> = self.st.in_use.microphone.iter().map(|m| self.st.app_name(m)).collect();
+        self.say(if off { tr("Microphone is off") } else { tr("Microphone is on") }, &who.join(", "));
+        self.dirty |= topic::SOUND;
     }
     /// Keep a window above the others, or let it go, and say which.
     pub fn on_top(&mut self, h: isize) {
@@ -504,6 +537,7 @@ impl App {
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
                 self.dirty |= topic::SOUND;
             }
+            Act::MicOff => self.mic_off(),
             Act::MuteApp(exe, on) => {
                 for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {
                     s.muted = on;
@@ -556,6 +590,13 @@ impl App {
                 self.close(false);
                 util::thread("open", move || crate::term::open(&what));
             }
+            Act::Run(program, given) => {
+                self.expect();
+                self.close(false);
+                util::thread("open", move || {
+                    util::run(&program, &given, false);
+                });
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
@@ -573,6 +614,7 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::Do(f) => f(self),
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -769,6 +811,37 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::Rename => self.rename(&text),
+            Field::Space => {
+                if !text.is_empty() {
+                    clear(self);
+                    self.set_field(None);
+                    self.save_space(&text);
+                }
+            }
+            Field::SpaceLink => {
+                if self.space_link(&text) {
+                    clear(self);
+                } else if !text.is_empty() {
+                    self.say(tr("Write it like this"), "Work = https://example.com");
+                }
+            }
+            Field::Zone => {
+                if smooth_core::spaces::zone(&text).is_some() {
+                    clear(self);
+                    self.set(move |c| c.spaces.zones.push(text.clone()));
+                } else if !text.is_empty() {
+                    self.say(tr("Write it like this"), "Notes = 0 0 30 100");
+                }
+            }
+            Field::Auto => {
+                if smooth_core::auto::rule(&text).is_some() {
+                    clear(self);
+                    self.set(move |c| c.auto.rules.push(text.clone()));
+                } else if !text.is_empty() {
+                    self.say(tr("Write it like this"), smooth_core::auto::READY[0]);
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -884,7 +957,7 @@ impl App {
                     self.say(tr("A name of one word, an equals sign, and the text"), &text);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::Accent | Field::Lamp | Field::Lamp2 | Field::Script | Field::CaptureFolder => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Accent | Field::Lamp | Field::Lamp2 | Field::Script | Field::CaptureFolder | Field::Into | Field::Key => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -895,6 +968,13 @@ impl App {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
             Field::Script => self.set(|c| c.bar.script = t),
+            Field::Into => self.set(|c| c.words.into = t),
+            Field::Key => {
+                self.st.drafts.remove(&f);
+                if !t.is_empty() {
+                    self.keep_key(&t);
+                }
+            }
             Field::CaptureFolder => {
                 if t.is_empty() || std::path::Path::new(&t).is_absolute() {
                     self.set(|c| c.capture.folder = t);

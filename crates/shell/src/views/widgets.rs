@@ -56,7 +56,15 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
                 let days = [false, true].iter().filter(|l| list.iter().any(|e| e.0 == **l)).count();
                 (340.0, PAD * 2.0 + 30.0 + if list.is_empty() { 130.0 } else { days as f32 * 28.0 + list.len() as f32 * 46.0 })
             }
-            Island::Battery => (380.0, PAD * 2.0 + 30.0 + if st.battery.is_some() { 76.0 + 108.0 } else { 76.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 36.0),
+            Island::Battery => (
+                380.0,
+                PAD * 2.0
+                    + 30.0
+                    + if st.battery.is_some() { 76.0 + 108.0 } else { 76.0 }
+                    + if st.busiest.is_empty() { 0.0 } else { 40.0 + st.busiest.len() as f32 * 28.0 }
+                    + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 }
+                    + 36.0,
+            ),
             Island::Apps => {
                 let n = st.tasks_on(ctx.monitor).len().saturating_sub(ctx.apps).max(1);
                 (n.min(5) as f32 * 84.0 + 24.0, (n.div_ceil(5) as f32 * 86.0 + 24.0).min(max))
@@ -217,6 +225,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 let mut q = r.inset(14.0, 11.0);
                 let name = if d.label.is_empty() { format!("{} {}:", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
                 let mut t = q.cut_top(20.0);
+                if st.drives.iter().any(|x| x.letters.contains(&d.letter)) {
+                    t.cut_left(26.0);
+                }
                 // How much is free, and of how much.
                 let free = format!("{} / {}", tr("{} free").replace("{}", &bytes(d.free)), bytes(d.total));
                 let w = ui.p.measure(&free, 12.0, 400) + 6.0;
@@ -230,6 +241,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 ui.p.fill(b, 3.5, load_track(&c, v));
                 ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
                 ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
+                if let Some(x) = st.drives.iter().find(|x| x.letters.contains(&d.letter)).cloned() {
+                    ui.icon_button(rect(r.x + 8.0, r.y + 5.0, 28.0, 28.0), g::EJECT, tr("Unplug safely"), deed(move |a| a.eject(x.clone()))).tip = Some(tr("Unplug safely").into());
+                }
             }
             a.cut_top(6.0);
             ui.button(a.cut_top(34.0), None, tr("Free up space"), Kind::Normal, Act::Url("ms-settings:storagesense".into()));
@@ -300,6 +314,17 @@ pub fn draw(ui: &mut Ui, w: &What) {
                     ui.card(r);
                     ui.center(tr("This computer has no battery"), r, 13.0, 400, c.dim);
                 }
+            }
+            if !st.busiest.is_empty() {
+                ui.text(tr("Busiest since unplugged"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+                for (exe, part) in &st.busiest {
+                    let mut r = a.cut_top(28.0).inset(4.0, 0.0);
+                    ui.picture(&IconRef::App(exe.clone()), r.cut_left(24.0).center(20.0, 20.0));
+                    r.cut_left(10.0);
+                    ui.right(&percent(*part), r.cut_right(48.0), 12.5, 600, c.dim);
+                    ui.text(&st.app_name(exe), r, 13.0, 400, c.text);
+                }
+                a.cut_top(12.0);
             }
             if let Some(m) = st.mode {
                 use smooth_platform::power::Mode;

@@ -31,6 +31,14 @@ pub enum Target {
     Picker,
     OnTop,
     Focus,
+    /// The microphone off for every program, or on again.
+    Mic,
+    /// Into the next meeting.
+    Meeting,
+    /// Have the selected text changed.
+    Words,
+    /// The page for the phone.
+    Phone,
     Desktop,
     Settings,
     NextScreen,
@@ -43,13 +51,25 @@ pub enum Target {
     Replay,
     Picture,
     Snap(Snap),
+    /// A part of the screen and a workspace of one's own, by name.
+    Zone(String),
+    Space(String),
+    /// In percent.
+    Volume(u32),
+    Mute(bool),
+    /// Do not disturb.
+    Quiet(bool),
+    Dark(bool),
+    /// An output with this in its name, and the bar kept under a name.
+    Output(String),
+    Profile(String),
     /// A program, a file, a folder or an address.
     Open(String),
 }
 
 /// The names that are understood instead of a program, for the settings to list.
 pub const NAMES: &str =
-    "start, search, quick, clipboard, notifications, home, weather, todo, screen time, colour picker, on top, focus, desktop, settings, next screen, capture, record, lights, connections, save replay, screen picture, snap left, snap right, snap centre";
+    "start, search, quick, clipboard, notifications, home, weather, todo, screen time, colour picker, on top, focus, mute microphone, join meeting, change text, phone, desktop, settings, next screen, capture, record, lights, connections, save replay, screen picture, snap left, snap right, snap centre, zone …, workspace …, volume 30, mute, unmute, quiet on, quiet off, dark, light, output …, profile …";
 
 fn key(name: &str) -> Option<(u16, String)> {
     let n = name.to_ascii_lowercase();
@@ -155,8 +175,18 @@ pub fn target(s: &str) -> Target {
         "colour picker" | "color picker" | "picker" => Target::Picker,
         "on top" | "ontop" => Target::OnTop,
         "focus" => Target::Focus,
+        "mute microphone" | "microphone" | "mute mic" | "mic" => Target::Mic,
+        "join meeting" | "meeting" | "join" => Target::Meeting,
+        "change text" => Target::Words,
+        "phone" => Target::Phone,
         "desktop" | "show desktop" => Target::Desktop,
         "settings" => Target::Settings,
+        "mute" => Target::Mute(true),
+        "unmute" => Target::Mute(false),
+        "quiet on" => Target::Quiet(true),
+        "quiet off" => Target::Quiet(false),
+        "dark" => Target::Dark(true),
+        "light" => Target::Dark(false),
         "next screen" => Target::NextScreen,
         "capture" => Target::Capture,
         "record" => Target::Record,
@@ -166,7 +196,17 @@ pub fn target(s: &str) -> Target {
         "screen picture" | "screenshot" => Target::Picture,
         n => match n.strip_prefix("snap ").and_then(snap) {
             Some(s) => Target::Snap(s),
-            None => Target::Open(s.trim().to_string()),
+            None => match n.split_once(' ') {
+                Some(("zone", name)) => Target::Zone(name.trim().into()),
+                Some(("workspace", name)) => Target::Space(name.trim().into()),
+                Some(("output", name)) => Target::Output(name.trim().into()),
+                Some(("profile", name)) => Target::Profile(name.trim().into()),
+                Some(("volume", n)) => match n.trim().trim_end_matches('%').parse() {
+                    Ok(n) if n <= 100 => Target::Volume(n),
+                    _ => Target::Open(s.trim().to_string()),
+                },
+                _ => Target::Open(s.trim().to_string()),
+            },
         },
     }
 }

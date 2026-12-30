@@ -18,13 +18,16 @@ pub struct Device {
     pub name: String,
     pub headphones: bool,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Session {
     /// Program path, or empty for system sounds.
     pub exe: String,
     pub volume: f32,
     pub muted: bool,
     pub playing: bool,
+    /// The output chosen for this program alone; empty when it goes with the others.
+    pub device: String,
+    pub pid: u32,
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Sound {
@@ -34,6 +37,8 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// Whether the microphone is switched off for every program; unknown without one.
+    pub mic_off: Option<bool>,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -45,6 +50,10 @@ pub enum Cmd {
     Device(String),
     Session(String, f32),
     SessionMute(String, bool),
+    /// Let a program play through one output, or with the others again.
+    Route(String, String),
+    /// Switch every microphone off, or on again.
+    MicOff(bool),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
 }
@@ -62,6 +71,52 @@ unsafe trait IPolicyConfig: IUnknown {
     fn i(&self) -> HRESULT;
     fn j(&self) -> HRESULT;
     fn SetDefaultEndpoint(&self, id: PCWSTR, role: ERole) -> HRESULT;
+}
+/// What the volume mixer of Windows uses to give a program an output of its own. The first ones are of no use here.
+#[interface("ab3d4648-e242-459f-b02f-541c70306324")]
+unsafe trait IAudioPolicyConfigFactory: IUnknown {
+    // The three of `IInspectable`.
+    fn x(&self) -> HRESULT;
+    fn y(&self) -> HRESULT;
+    fn z(&self) -> HRESULT;
+    fn a(&self) -> HRESULT;
+    fn b(&self) -> HRESULT;
+    fn c(&self) -> HRESULT;
+    fn d(&self) -> HRESULT;
+    fn e(&self) -> HRESULT;
+    fn f(&self) -> HRESULT;
+    fn g(&self) -> HRESULT;
+    fn h(&self) -> HRESULT;
+    fn i(&self) -> HRESULT;
+    fn j(&self) -> HRESULT;
+    fn k(&self) -> HRESULT;
+    fn l(&self) -> HRESULT;
+    fn m(&self) -> HRESULT;
+    fn n(&self) -> HRESULT;
+    fn o(&self) -> HRESULT;
+    fn p(&self) -> HRESULT;
+    fn q(&self) -> HRESULT;
+    fn r(&self) -> HRESULT;
+    fn s(&self) -> HRESULT;
+    fn SetPersistedDefaultAudioEndpoint(&self, pid: u32, flow: EDataFlow, role: ERole, id: *mut std::ffi::c_void) -> HRESULT;
+    fn GetPersistedDefaultAudioEndpoint(&self, pid: u32, flow: EDataFlow, role: ERole, id: *mut *mut std::ffi::c_void) -> HRESULT;
+}
+/// The name of an output in that interface is longer than elsewhere.
+const LONG: (&str, &str) = (r"\\?\SWD#MMDEVAPI#", "#{e6327cad-dcec-4949-ae8a-991e976a546d}");
+fn routes() -> Option<IAudioPolicyConfigFactory> {
+    unsafe { windows::Win32::System::WinRT::RoGetActivationFactory(&HSTRING::from("Windows.Media.Internal.AudioPolicyConfig")).ok() }
+}
+/// The output a program was given, or nothing.
+fn route(f: &IAudioPolicyConfigFactory, pid: u32) -> String {
+    let mut id = HSTRING::new();
+    // SAFETY: an empty `HSTRING` is a null pointer, and Windows puts one there that is ours to free.
+    let done = unsafe { f.GetPersistedDefaultAudioEndpoint(pid, eRender, eMultimedia, &mut id as *mut HSTRING as _) };
+    let id = id.to_string();
+    id.strip_prefix(LONG.0).filter(|_| done.is_ok()).map(|i| i.strip_suffix(LONG.1).unwrap_or(i).to_string()).unwrap_or_default()
+}
+fn set_route(f: &IAudioPolicyConfigFactory, pid: u32, device: &str) -> bool {
+    let id = if device.is_empty() { HSTRING::new() } else { HSTRING::from(format!("{}{device}{}", LONG.0, LONG.1)) };
+    [eConsole, eMultimedia].into_iter().all(|role| unsafe { f.SetPersistedDefaultAudioEndpoint(pid, eRender, role, std::mem::transmute_copy(&id)) }.is_ok())
 }
 const POLICY: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
@@ -168,7 +223,14 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     let mut out: Vec<Session> = vec![];
     for (c, v, exe) in controls(d).unwrap_or_default() {
         unsafe {
-            let s = Session { exe, volume: v.GetMasterVolume().unwrap_or(1.0), muted: v.GetMute().is_ok_and(|m| m.as_bool()), playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive) };
+            let s = Session {
+                exe,
+                volume: v.GetMasterVolume().unwrap_or(1.0),
+                muted: v.GetMute().is_ok_and(|m| m.as_bool()),
+                playing: c.GetState().is_ok_and(|s| s == AudioSessionStateActive),
+                device: String::new(),
+                pid: c.GetProcessId().unwrap_or(0),
+            };
             match out.iter_mut().find(|o| o.exe == s.exe) {
                 Some(o) => o.playing |= s.playing,
                 None => out.push(s),
@@ -177,6 +239,56 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     }
     out.sort_by_key(|s| (s.exe.is_empty(), !s.playing, s.exe.to_lowercase()));
     out
+}
+
+/// Every output that is there now.
+fn outputs(e: &IMMDeviceEnumerator) -> Vec<IMMDevice> {
+    unsafe { e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).map(|c| (0..c.GetCount().unwrap_or(0)).filter_map(|i| c.Item(i).ok()).collect()).unwrap_or_default() }
+}
+/// All programs with sound: those on the usual output, and those that were given another one.
+fn mixer(e: &IMMDeviceEnumerator, usual: &IMMDevice, routes: Option<&IAudioPolicyConfigFactory>) -> Vec<Session> {
+    let mut out = sessions(usual);
+    let all = outputs(e);
+    let Some(routes) = routes.filter(|_| all.len() > 1) else { return out };
+    for d in &all {
+        for s in sessions(d).into_iter().filter(|s| !s.exe.is_empty()) {
+            match out.iter_mut().find(|o| o.exe == s.exe) {
+                // Where it plays is where its volume counts.
+                Some(o) if s.playing && !o.playing => *o = s,
+                Some(_) => {}
+                None => out.push(s),
+            }
+        }
+    }
+    out.iter_mut().filter(|s| !s.exe.is_empty()).for_each(|s| s.device = route(routes, s.pid));
+    out.sort_by_key(|s| (s.exe.is_empty(), !s.playing, s.exe.to_lowercase()));
+    out
+}
+/// What a program has open on any output.
+fn of_program(e: &IMMDeviceEnumerator, exe: &str) -> Vec<Control> {
+    outputs(e).iter().flat_map(|d| controls(d).unwrap_or_default()).filter(|c| c.2 == exe).collect()
+}
+
+/// The volume of a device, which is also where it is switched off.
+fn level(d: &IMMDevice) -> Option<IAudioEndpointVolume> {
+    unsafe { d.Activate(CLSCTX_ALL, None).ok() }
+}
+/// A program may listen to any of them, so all are switched off together. Those that were off already are not in
+/// `ours`, and stay off when the others come back.
+fn microphones(e: &IMMDeviceEnumerator, off: bool, ours: &mut Vec<String>) {
+    let Ok(all) = (unsafe { e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) }) else { return };
+    let usual = unsafe { e.GetDefaultAudioEndpoint(eCapture, eCommunications).and_then(|d| d.GetId()) }.map(take).unwrap_or_default();
+    for d in (0..unsafe { all.GetCount() }.unwrap_or(0)).filter_map(|i| unsafe { all.Item(i) }.ok()) {
+        let (Ok(id), Some(v)) = (unsafe { d.GetId() }.map(take), level(&d)) else { continue };
+        let was = unsafe { v.GetMute() }.is_ok_and(|m| m.as_bool());
+        // The usual one comes back in any case: it is the one that is asked for.
+        if off != was && (off || id == usual || ours.contains(&id)) && unsafe { v.SetMute(off, std::ptr::null()) }.is_ok() && off {
+            ours.push(id);
+        }
+    }
+    if !off {
+        ours.clear();
+    }
 }
 
 /// Tracks which programs use a microphone.
@@ -234,6 +346,11 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let on_device: IMMNotificationClient = refresh().into();
         let _ = e.RegisterEndpointNotificationCallback(&on_device);
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
+        // The microphone programs are given for a call.
+        let mut ear: Option<(IAudioEndpointVolume, String)> = None;
+        let mut silenced = vec![];
+        // Asked for when somebody looks at the programs, and kept.
+        let mut paths: Option<IAudioPolicyConfigFactory> = None;
         let mut last = Sound::default();
         let mut watch = false;
         let mut next = Cmd::Refresh;
@@ -253,7 +370,21 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
             }
-            if let Some((d, v, _)) = &open {
+            let heard = e.GetDefaultAudioEndpoint(eCapture, eCommunications).ok();
+            let ear_id = heard.as_ref().and_then(|d| d.GetId().ok()).map(take).unwrap_or_default();
+            if ear.as_ref().map_or("", |o| o.1.as_str()) != ear_id {
+                if let Some(o) = ear.take() {
+                    let _ = o.0.UnregisterControlChangeNotify(&on_volume);
+                }
+                if let Some(v) = heard.as_ref().and_then(level) {
+                    let _ = v.RegisterControlChangeNotify(&on_volume);
+                    ear = Some((v, ear_id));
+                }
+            }
+            if let Cmd::MicOff(off) = next {
+                microphones(&e, off, &mut silenced);
+            }
+            if let Some((_, v, _)) = &open {
                 match &next {
                     Cmd::Volume(x) => {
                         let _ = v.SetMasterVolumeLevelScalar(x.clamp(0.0, 1.0), std::ptr::null());
@@ -270,13 +401,13 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         let _ = v.SetMute(!m, std::ptr::null());
                     }
                     Cmd::Session(exe, x) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in &of_program(&e, exe) {
                             let _ = s.SetMasterVolume(x.clamp(0.0, 1.0), std::ptr::null());
                             let _ = s.SetMute(false, std::ptr::null());
                         }
                     }
                     Cmd::SessionMute(exe, m) => {
-                        for (_, s, _) in controls(d).unwrap_or_default().iter().filter(|c| c.2 == *exe) {
+                        for (_, s, _) in &of_program(&e, exe) {
                             let _ = s.SetMute(*m, std::ptr::null());
                         }
                     }
@@ -292,15 +423,27 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         }
                     }
                 }
+                Cmd::Route(exe, device) => {
+                    if let Some(f) = paths.as_ref() {
+                        for (c, ..) in &of_program(&e, exe) {
+                            if let Ok(pid) = c.GetProcessId() {
+                                set_route(f, pid, device);
+                            }
+                        }
+                    }
+                }
                 Cmd::Watch(w) => watch = *w,
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), mic_off: ear.as_ref().and_then(|o| o.0.GetMute().ok()).map(|m| m.as_bool()), ..Default::default() };
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
                 if watch {
-                    now.sessions = sessions(d);
+                    if paths.is_none() {
+                        paths = routes();
+                    }
+                    now.sessions = mixer(&e, d, paths.as_ref());
                 }
             }
             if now != last {
@@ -542,6 +685,23 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "asks the sound of this computer, and changes nothing"]
+    fn programs_and_their_outputs() {
+        let (tx, rx) = channel();
+        crate::util::thread("test", move || {
+            let e = enumerator().unwrap();
+            let f = routes();
+            let t = std::time::Instant::now();
+            let usual = unsafe { e.GetDefaultAudioEndpoint(eRender, eMultimedia) }.unwrap();
+            let all = mixer(&e, &usual, f.as_ref());
+            let _ = tx.send((f.is_some(), f.map(|f| route(&f, std::process::id())), all, outputs(&e).len(), t.elapsed()));
+        });
+        let (there, own, all, n, time) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        println!("{n} outputs, {time:?}, own {own:?}");
+        all.iter().for_each(|s| println!("{} -> {:?}", s.exe, s.device));
+        assert!(there && own == Some(String::new()));
+    }
+    #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {
             let ring: Vec<f32> = (0..N).map(|i| (std::f32::consts::TAU * hz * i as f32 / 48000.0).sin() * 0.5).collect();
@@ -575,7 +735,7 @@ mod tests {
     }
     #[test]
     fn the_player_decides_which_output() {
-        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, muted: false, playing };
+        let s = |exe: &str, playing| Session { exe: exe.into(), volume: 1.0, playing, ..Default::default() };
         let spotify = [s(r"C:\Apps\Spotify\Spotify.exe", true)];
         let game = [s(r"C:\Games\game.exe", true)];
         let app = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify";

@@ -419,6 +419,9 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
         if i == 3 && list.len() > 4 {
             ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
         }
+        if let Some(link) = st.events.iter().find(|e| e.start == *start && e.title == *title && !e.link.is_empty()).map(|e| e.link.clone()).filter(|_| !past) {
+            ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::VIDEO, tr("Join"), Act::Url(link)).tip = Some(tr("Join").into());
+        }
         let w = ui.p.measure(title, 13.0, 400).min(r.w);
         ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
         if !place.is_empty() && r.w - w > 60.0 {

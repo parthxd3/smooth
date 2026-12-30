@@ -139,7 +139,9 @@ pub fn body(ui: &mut Ui) {
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
-    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+    let file = st.results.get(st.selected).is_some_and(|h| matches!(h.icon, IconRef::File(_)));
+    let second = if file { ("Ctrl + P", tr("Preview")) } else { ("Ctrl + Enter", tr("As administrator")) };
+    for (key, what) in [("Enter", tr("Open")), second, ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
         let w = ui.p.measure(key, 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);

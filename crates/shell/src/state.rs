@@ -49,6 +49,12 @@ pub enum What {
     Welcome(u8),
     /// Films and pictures of the screen.
     Capture,
+    /// A file seen from up close, and what can be done with it.
+    Look(String),
+    /// A selected text, and what can be made of it.
+    Ask,
+    /// The code that opens a page on the phone.
+    Phone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,10 +90,21 @@ pub enum Menu {
     Scene(Option<String>),
     /// Whether a light goes with the others.
     Light(String),
+    /// The workspaces, and one of them.
+    Spaces,
+    Space(usize),
+    /// What always happens to the windows of an app.
+    Rule(String),
     /// Where on its screen a window can go.
     Snap(isize),
     /// How much of a window can be seen.
     Opacity(isize),
+    /// Where one program plays.
+    Output(String),
+    /// Asks before old temporary files are deleted.
+    ClearTemp,
+    /// Ways to paste a copied text differently.
+    Tidy(u64),
     /// A program in the lists of the memory and processor panels, by its file.
     Process(String),
     Bar,
@@ -117,20 +134,27 @@ pub enum Page {
     Windows,
     Startup,
     Lights,
+    /// Workspaces, zones and what always happens to an app.
+    Spaces,
+    Auto,
+    Clean,
 }
 impl Page {
-    pub const ALL: [Page; 16] = [
+    pub const ALL: [Page; 19] = [
         Page::General,
         Page::Look,
         Page::Bar,
         Page::Desktop,
         Page::Home,
+        Page::Spaces,
+        Page::Auto,
         Page::Capture,
         Page::Search,
         Page::Alerts,
         Page::Keys,
         Page::Windows,
         Page::Startup,
+        Page::Clean,
         Page::Lights,
         Page::Ai,
         Page::Feeds,
@@ -181,6 +205,25 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The new name of a file.
+    Rename,
+    /// The name what is open now is kept under, and something to open with it.
+    Space,
+    SpaceLink,
+    /// A part of the screen: `Notes = 0 0 30 100`.
+    Zone,
+    /// `headphones = spotify:; volume 30`
+    Auto,
+    /// What Claude is asked with, and the language it translates into.
+    Key,
+    Into,
+}
+
+impl Field {
+    /// Nobody may read over the shoulder.
+    pub fn secret(self) -> bool {
+        matches!(self, Field::WifiPassword | Field::Key)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -207,6 +250,11 @@ pub enum Session {
     ShutDown,
 }
 
+/// Something to do that needs no name of its own.
+pub type Deed = Rc<dyn Fn(&mut crate::app::App)>;
+pub fn deed(f: impl Fn(&mut crate::app::App) + 'static) -> Act {
+    Act::Do(Rc::new(f))
+}
 /// A change to the settings.
 pub type Change = Rc<dyn Fn(&mut Config)>;
 
@@ -323,6 +371,8 @@ pub enum Act {
     Output(String),
     Mixer,
     Mute,
+    /// The microphone off for every program, or on again.
+    MicOff,
     MuteApp(String, bool),
     Mode(os::power::Mode),
     Plan(u128),
@@ -331,10 +381,13 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    /// A program, and what it is given.
+    Run(String, String),
     Reveal(String),
     Copy(String),
     Town(Town),
     Set(Change),
+    Do(Deed),
     Autostart(bool),
     /// Change an option of Windows: to that, or to the other.
     Tweak(os::tweaks::Tweak, Option<bool>),
@@ -460,6 +513,15 @@ pub struct Shot {
     pub away: bool,
 }
 
+/// A download that has just finished, on offer in the pill.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Got {
+    pub path: String,
+    pub until: Instant,
+}
+/// What stands for it where things from the clipboard history have their number.
+pub const GOT: u64 = u64::MAX;
+
 /// What the pill is showing while closed; the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pill {
@@ -468,6 +530,8 @@ pub enum Pill {
     Volume,
     Toast,
     Shot,
+    /// A finished download.
+    Got,
     Code,
     Timer,
     Media,
@@ -522,6 +586,14 @@ pub struct State {
     pub jots: Vec<String>,
     /// What the command of one's own said last.
     pub script: String,
+    /// The plugins that are there, what is wrong with others, and what the islands of those said last.
+    pub plugins: Vec<smooth_core::plug::Plugin>,
+    pub plugin_trouble: Vec<(String, String)>,
+    pub said: HashMap<(String, usize), String>,
+    /// The text that is being changed, and whether there is a key for that.
+    pub ask: Option<crate::ask::Asking>,
+    pub has_key: bool,
+    pub phone: Option<PhonePage>,
     pub capture: Capture,
     /// The computer is kept awake.
     pub awake: bool,
@@ -529,6 +601,7 @@ pub struct State {
     pub desk_icons: Option<bool>,
     /// Where the windows were when their places were remembered: app, place, large.
     pub places: Vec<Place>,
+    pub spaces: Vec<smooth_core::spaces::Space>,
     /// The charge of the battery as it changed since Smooth started: local time and percent.
     pub charge: VecDeque<(i64, u8)>,
 
@@ -540,6 +613,15 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    pub got: Option<Got>,
+    /// Drives that can be unplugged.
+    pub drives: Vec<os::usb::Drive>,
+    /// What takes up room, once it was looked at.
+    pub room: Option<os::clean::Room>,
+    /// The programs that were busiest since the battery is in use, and their part of the work.
+    pub busiest: Vec<(String, f32)>,
+    /// What was chosen in the clipboard history to be pasted together, in order.
+    pub marks: Vec<u64>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -556,6 +638,10 @@ pub struct State {
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
+    /// The file that is looked at: the beginning of its text, and a few words about it.
+    pub glance: Option<(Option<String>, String)>,
+    /// What the app whose menu is open offers there.
+    pub jumps: Vec<os::jumps::Jump>,
     pub timer: Option<Timer>,
 
     // The interface itself.
@@ -592,7 +678,22 @@ pub struct State {
     pub installed: bool,
 }
 
+/// What the panel for the phone shows.
+#[derive(Clone, Debug)]
+pub struct PhonePage {
+    pub qr: smooth_core::qr::Qr,
+    pub offer: os::phone::Offer,
+}
+
 impl State {
+    /// A plugin that may run.
+    pub fn plugin(&self, id: &str) -> Option<&smooth_core::plug::Plugin> {
+        self.plugins.iter().find(|p| p.id == id && self.cfg.plugins.on.contains(&p.id))
+    }
+    /// The islands of all of them: plugin, number, and what it is.
+    pub fn chips(&self) -> impl Iterator<Item = (&str, usize, &smooth_core::plug::Chip)> {
+        self.plugins.iter().filter(|p| self.cfg.plugins.on.contains(&p.id)).flat_map(|p| p.island.iter().enumerate().map(|(n, c)| (p.id.as_str(), n, c)))
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -634,10 +735,17 @@ impl State {
             top: vec![],
             jots: vec![],
             script: String::new(),
+            plugins: vec![],
+            plugin_trouble: vec![],
+            said: Default::default(),
+            ask: None,
+            has_key: false,
+            phone: None,
             capture: Capture::default(),
             awake: false,
             desk_icons: None,
             places: vec![],
+            spaces: vec![],
             charge: VecDeque::new(),
             notes: vec![],
             notes_denied: false,
@@ -645,6 +753,11 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            got: None,
+            drives: vec![],
+            room: None,
+            busiest: vec![],
+            marks: vec![],
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -660,6 +773,8 @@ impl State {
             wallpaper: None,
             wallpapers: vec![],
             recent: vec![],
+            glance: None,
+            jumps: vec![],
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),
@@ -764,15 +879,21 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
+        let got = self.got.as_ref().map(|g| g.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
-        } else if shot.is_some() && shot > toast {
-            // Of these two whichever came last.
+        } else if shot.is_some() && shot > toast && shot >= got {
+            // Of these three whichever came last.
             Pill::Shot
+        } else if got.is_some() && got > toast {
+            Pill::Got
         } else if toast.is_some() {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if let Some(e) = self.meeting(300).filter(|e| self.now < e.start + 300) {
+            // Nobody wants to look for the way in at the last moment.
+            Pill::Next(e.start, e.title.clone())
         } else if self.timer.is_some() {
             Pill::Timer
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
@@ -811,6 +932,20 @@ impl State {
         // Without a time they are kept at midnight.
         let own = self.own.iter().filter(|e| minutes(e.start) != 0).map(|e| (e.start, e.title.as_str()));
         events.chain(own).filter(|e| (self.now - 300..=self.now + 3600).contains(&e.0)).min_by_key(|e| e.0)
+    }
+    /// The video meeting that is on, or begins within so many seconds.
+    pub fn meeting(&self, within: i64) -> Option<&Event> {
+        let on = |e: &&Event| !e.link.is_empty() && !e.all_day && e.start - within <= self.now && self.now < e.end.max(e.start + 300);
+        // Of two, the one that begins later: the other is nearly over.
+        self.events.iter().filter(on).filter(|e| e.start <= self.now).max_by_key(|e| e.start).or_else(|| self.events.iter().filter(on).min_by_key(|e| e.start))
+    }
+    /// What the pill or the clipboard history has on offer under this number.
+    pub fn thing(&self, id: u64) -> Option<smooth_core::stash::StashItem> {
+        if id != GOT {
+            return self.stash.get(id).cloned();
+        }
+        let g = self.got.as_ref()?;
+        Some(smooth_core::stash::StashItem { id, at: self.now, pinned: false, kind: smooth_core::stash::StashKind::Files(vec![g.path.clone()]), picture: None })
     }
     /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
     pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
@@ -883,7 +1018,7 @@ mod tests {
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let d = Date::new(2026, 12, 24);
-        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
+        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true, link: String::new() }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
@@ -898,7 +1033,7 @@ mod tests {
         st.now = d.at(14 * 60 + 30);
         st.own = vec![own("Later", d.at(16 * 60)), own("Dentist", d.at(15 * 60))];
         assert_eq!(st.pill(), Pill::Next(d.at(15 * 60), "Dentist".into()));
-        st.events = vec![Event { title: "Call".into(), place: String::new(), start: d.at(14 * 60 + 45), end: d.at(15 * 60), all_day: false }];
+        st.events = vec![Event { title: "Call".into(), place: String::new(), start: d.at(14 * 60 + 45), end: d.at(15 * 60), all_day: false, link: String::new() }];
         assert_eq!(st.pill(), Pill::Next(d.at(14 * 60 + 45), "Call".into()));
         // One without a time is kept at midnight, and does not start then.
         st.now = d.at(23 * 60 + 30);

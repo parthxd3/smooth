@@ -246,6 +246,54 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.capture.since = Some(Instant::now());
             return Some(vec![]);
         }
+        "look" | "look-text" => {
+            let text = name == "look-text";
+            let p = if text { r"C:\Windows\System32\drivers\etc\hosts" } else { r"C:\Windows\Web\Screen\img105.jpg" };
+            st.glance = Some((text.then(|| "The harbour office opens at eight.\nBring the blue folder and both sets of keys.\n\n    Ask for the tide table at the desk.".into()), bytes(1_834_120)));
+            st.drafts.insert(Field::Rename, TextBox::new(&p[p.rfind('\\').unwrap() + 1..]));
+            What::Look(p.into())
+        }
+        "clean" => {
+            let now = os::util::now();
+            st.room = Some(os::clean::Room {
+                temp: (23_420, 2_970_000_000),
+                bin: (41, 610_000_000),
+                large: vec![(r"C:\Videos\Harbour, uncut.mp4".into(), 7_400_000_000), (r"C:\Downloads\installer.iso".into(), 5_100_000_000)],
+                used: st.apps.iter().map(|a| (a.id.clone(), now - 200 * 86400)).collect(),
+            });
+            What::Settings(Page::Clean)
+        }
+        "ai-words" => {
+            st.cfg.words.on = true;
+            What::Settings(Page::Ai)
+        }
+        "plugins" | "bar-plugins" => {
+            st.plugins = smooth_core::plug::plugin("hello", smooth_core::plug::EXAMPLE).into_iter().collect();
+            st.plugin_trouble = vec![("weather-radar".into(), "missing field `run`".into())];
+            st.cfg.plugins.on = vec!["hello".into()];
+            st.said.insert(("hello".into(), 0), "11 482".into());
+            if name == "plugins" {
+                What::Settings(Page::Auto)
+            } else {
+                What::Island(Island::Plugins)
+            }
+        }
+        "ask" | "ask-done" => {
+            let text = "The harbour office opens at eight. Bring the blue folder and both sets of keys, and ask for the tide table at the desk.";
+            let stage = if name == "ask" {
+                crate::ask::Stage::Choose
+            } else {
+                crate::ask::Stage::Done("Harbour office opens at eight: bring the blue folder and both key sets, and ask for the tide table.".into())
+            };
+            st.ask = Some(crate::ask::Asking::new(text.into(), 0, stage));
+            What::Ask
+        }
+        "phone" | "phone-file" => {
+            let files = if name == "phone" { vec![] } else { vec![r"C:\Pictures\Harbour at night.jpg".into()] };
+            st.phone = Some(PhonePage { qr: smooth_core::qr::code("http://192.168.178.20:52114/Ab3dEf6hIj9kLm2nOp5qRs")?, offer: os::phone::Offer { files, text: None } });
+            What::Phone
+        }
+        "menu-file" => What::Menu(Menu::File(r"C:\Windows\win.ini".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
@@ -277,8 +325,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 if mode != "code" {
                     st.code = None;
                 }
-                if mode == "next" {
-                    st.events[0].start = st.now + 720;
+                if mode == "next" || mode == "meeting" {
+                    st.events[0].start = st.now + if mode == "next" { 720 } else { 240 };
+                }
+                if mode == "meeting" {
+                    st.events[0].link = "https://meet.google.com/abc-defg-hij".into();
+                }
+                if mode == "got" {
+                    st.got = Some(Got { path: r"C:\Windows\notepad.exe".into(), until: soon });
                 }
                 What::Island(Island::Pill)
             }
@@ -627,8 +681,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sources: 2,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
-    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
+    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true, ..Default::default() };
     st.sound = os::audio::Sound {
+        mic_off: Some(false),
         volume: 0.62,
         muted: false,
         device: "a".into(),
@@ -740,7 +795,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     }
     st.stash.items[1].pinned = true;
     st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
-    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
+    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false, link: String::new() };
     st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
     st.jots = ["Ask Ola about the venue for Friday, and whether the projector is there", "Licence key is in the blue folder", "wt.exe -p PowerShell"].map(String::from).to_vec();
     st.charge = [(-340, 100), (-300, 96), (-250, 91), (-200, 85), (-150, 62), (-120, 70), (-90, 86), (-60, 84), (-30, 81), (0, 78)].iter().map(|(m, p)| (st.now + m * 60, *p)).collect();

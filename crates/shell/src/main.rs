@@ -1,11 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
 mod app;
+mod ask;
+mod auto;
 mod capture;
 mod clips;
 mod desk;
 mod drop;
+mod filing;
 mod guard;
+mod handy;
 mod icons;
 mod input;
 mod install;
@@ -13,8 +17,10 @@ mod jobs;
 mod layout;
 mod overlay;
 mod pick;
+mod plugs;
 mod render;
 mod search;
+mod spaces;
 mod state;
 mod surface;
 mod take;

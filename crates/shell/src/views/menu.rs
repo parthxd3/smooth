@@ -53,6 +53,12 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let open = windows > 0;
             let game = id.starts_with("steam:");
             let mut v = vec![];
+            for task in [false, true] {
+                v.extend(st.jumps.iter().filter(|j| j.task == task).map(|j| i(if task { g::BOLT } else { g::FILE }, &j.title, Act::Run(j.path.clone(), j.args.clone()))));
+                if v.last().is_some_and(|l: &Option<Item>| l.is_some()) {
+                    v.push(None);
+                }
+            }
             if open && !game {
                 v.push(i(g::ADD, tr("New window"), Act::NewWindow(id.clone())));
             } else if !open {
@@ -70,6 +76,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
             v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
             v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
+            if !game {
+                v.push(i(g::WINDOW, tr("Its windows always…"), Act::Open(What::Menu(Menu::Rule(id.clone())))));
+            }
             // With one window, what its title bar offers is right here.
             if let [w] = st.windows_on(id, monitor)[..] {
                 v.push(None);
@@ -103,7 +112,15 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
-            vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
+            let mut v = vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone()))];
+            v.extend(
+                search::with_file(path)
+                    .into_iter()
+                    .filter(|x| !matches!(x.2, Act::Open(What::Menu(_))))
+                    .map(|(glyph, label, act)| Some(Item { glyph, label: label.into(), act, bad: glyph == g::DELETE })),
+            );
+            v.insert(v.len() - 1, None);
+            v
         }
         Menu::Window(h) => {
             let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) else { return vec![] };
@@ -213,10 +230,110 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.push(i(g::ADD, tr("Save this bar…"), Act::Open(What::Settings(Page::Bar))));
             v
         }
+        Menu::Spaces => {
+            let mut v: Vec<_> = st.spaces.iter().enumerate().map(|(n, s)| i(g::WINDOW, &s.name, deed(move |a| a.open_space(n, false)))).collect();
+            if !v.is_empty() {
+                v.push(None);
+            }
+            v.push(i(g::ADD, tr("Workspaces…"), Act::Open(What::Settings(Page::Spaces))));
+            v
+        }
+        Menu::Space(n) => {
+            let n = *n;
+            let Some(s) = st.spaces.get(n) else { return vec![] };
+            let name = s.name.clone();
+            let mut v = vec![
+                i(g::WINDOW, tr("Open"), deed(move |a| a.open_space(n, false))),
+                i(g::DOWN, tr("Open and minimise the others"), deed(move |a| a.open_space(n, true))),
+                None,
+                i(g::REFRESH, tr("Remember what is open now"), deed(move |a| a.save_space(&name))),
+            ];
+            v.extend(s.links.iter().enumerate().map(|(k, l)| i(g::CLOSE, l, deed(move |a| a.change_space(n, |s| _ = s[n].links.remove(k))))));
+            v.push(None);
+            v.push(bad(g::DELETE, tr("Remove"), deed(move |a| a.change_space(n, |s| _ = s.remove(n)))));
+            v
+        }
+        Menu::ClearTemp => {
+            let much = st.room.as_ref().map_or(0, |r| r.temp.1);
+            let first = Item { glyph: QUESTION, label: tr("Delete {} of old temporary files?").replace("{}", &bytes(much)), act: Act::None, bad: false };
+            vec![Some(first), None, bad(g::DELETE, tr("Delete"), deed(|a| a.clear_temp())), i(g::CLOSE, tr("Cancel"), Act::None)]
+        }
+        Menu::Output(exe) => {
+            let now = st.sound.sessions.iter().find(|s| s.exe == *exe).map_or("", |s| s.device.as_str());
+            let line = |id: &str, label: &str| {
+                let (exe, id) = (exe.clone(), id.to_string());
+                let act = deed(move |a| {
+                    let _ = a.to.audio.send(smooth_platform::audio::Cmd::Route(exe.clone(), id.clone()));
+                });
+                (label.to_string(), act)
+            };
+            let mut v = vec![(now.is_empty(), line("", tr("Same as the others"))), (false, (String::new(), Act::None))];
+            v.extend(st.sound.devices.iter().map(|d| (d.id.eq_ignore_ascii_case(now), line(&d.id, &d.name))));
+            v.into_iter().map(|(on, (label, act))| if label.is_empty() { None } else { i(if on { g::CHECK } else { NONE }, &label, act) }).collect()
+        }
+        Menu::Tidy(id) => {
+            use smooth_core::tidy::Tidy;
+            let Some(StashKind::Text(t)) = st.stash.get(*id).map(|i| &i.kind) else { return vec![] };
+            let name = |t: Tidy| match t {
+                Tidy::Upper => tr("CAPITALS"),
+                Tidy::Lower => tr("small letters"),
+                Tidy::Title => tr("Every Word Like This"),
+                Tidy::Sentence => tr("Like a sentence"),
+                Tidy::Line => tr("In one line"),
+                Tidy::Json => tr("Tidy JSON"),
+                Tidy::Link => tr("Link without tracking"),
+            };
+            // Someone may have copied a book.
+            let ways = Tidy::ALL.into_iter().rev().filter(|w| t.len() < 200_000 && w.of(t).is_some());
+            let mut v: Vec<_> = ways
+                .map(|w| {
+                    let t = t.clone();
+                    i(g::PASTE, name(w), deed(move |a| a.paste_kind(StashKind::Text(w.of(&t).unwrap_or_default()))))
+                })
+                .collect();
+            if v.is_empty() {
+                v.push(i(NONE, tr("Nothing to change"), Act::None));
+            }
+            v
+        }
+        Menu::Rule(app) => {
+            use smooth_core::spaces::Rule;
+            let now = st.cfg.spaces.rules.iter().find(|r| r.app == *app).cloned().unwrap_or_default();
+            let line = |label: &str, on: bool, f: Box<dyn Fn(&mut Rule)>| {
+                let app = app.clone();
+                i(if on { g::CHECK } else { NONE }, label, deed(move |a| a.rule(&app, |r| f(r))))
+            };
+            let mut v = vec![line(tr("Stay on top"), now.top, Box::new(|r| r.top ^= true)), line(tr("Open maximised"), now.large, Box::new(|r| (r.large, r.zone) = (!r.large, String::new())))];
+            let screens = smooth_platform::wins::screens();
+            if screens > 1 {
+                v.push(None);
+                v.extend((1..=screens).map(|n| line(&tr("Open on screen {}").replace("{}", &n.to_string()), now.screen == n, Box::new(move |r| r.screen = if r.screen == n { 0 } else { n }))));
+            }
+            let zones = st.cfg.spaces.zones();
+            if !zones.is_empty() {
+                v.push(None);
+                v.extend(zones.into_iter().map(|z| {
+                    let on = now.zone.eq_ignore_ascii_case(&z.name);
+                    line(&tr("Open in zone {}").replace("{}", &z.name), on, Box::new(move |r| (r.zone, r.large) = (if on { String::new() } else { z.name.clone() }, false)))
+                }));
+            }
+            v
+        }
         Menu::Snap(h) => {
             use smooth_core::layout::Snap::*;
             let to = |label: &str, s| i(NONE, label, Act::Snap(*h, s));
-            vec![
+            let zones = st.cfg.spaces.zones();
+            let mut v: Vec<Option<Item>> = zones
+                .iter()
+                .map(|z| {
+                    let (h, name) = (*h, z.name.clone());
+                    i(g::APPS, &z.name, deed(move |a| a.place_in_zone(h, &name)))
+                })
+                .collect();
+            if !v.is_empty() {
+                v.push(None);
+            }
+            v.extend([
                 to(tr("Left half"), Left),
                 to(tr("Right half"), Right),
                 None,
@@ -232,7 +349,8 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 to(tr("Right two thirds"), TwoThirdsRight),
                 None,
                 to(tr("Centre"), Centre),
-            ]
+            ]);
+            v
         }
         Menu::Opacity(h) => {
             let now = smooth_platform::wins::opacity(*h);
@@ -268,6 +386,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 i(g::PIN, tr("Profiles"), Act::Open(What::Menu(Menu::Profiles))),
                 None,
                 i(g::SCREEN, tr("Show desktop"), Act::ShowDesktop),
+                i(g::APPS, tr("Workspaces"), Act::Open(What::Menu(Menu::Spaces))),
                 i(g::WINDOW, tr("Remember window layout"), Act::SaveLayout),
                 i(g::REFRESH, tr("Restore window layout"), Act::RestoreLayout),
                 i(g::CAMERA, tr("Screenshot"), Act::Url("ms-screenclip:".into())),
@@ -318,9 +437,31 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![
                 i(g::PASTE, tr("Paste"), Act::Paste(*id)),
                 i(g::COPY, tr("Copy"), Act::StashCopy(*id)),
+                {
+                    let id = *id;
+                    i(
+                        g::ADD,
+                        if st.marks.contains(&id) { tr("Leave out again") } else { tr("Paste together with others") },
+                        deed(move |a| {
+                            a.close_menu();
+                            a.mark_clip(id)
+                        }),
+                    )
+                },
                 i(if x.pinned { g::UNPIN } else { g::PIN }, if x.pinned { tr("Unpin") } else { tr("Keep") }, Act::StashPin(*id)),
                 None,
             ];
+            v.push(i(g::PHONE, tr("Send to the phone"), {
+                let id = *id;
+                deed(move |a| a.offer_clip(id))
+            }));
+            if let (StashKind::Text(t), true) = (&x.kind, st.cfg.words.on) {
+                let t = t.clone();
+                v.insert(2, i(g::EDIT, tr("Change with Claude…"), deed(move |a| a.change_text(t.clone(), a.before()))));
+            }
+            if matches!(x.kind, StashKind::Text(_)) {
+                v.insert(2, i(g::TEXT, tr("Paste changed…"), Act::Open(What::Menu(Menu::Tidy(*id)))));
+            }
             match &x.kind {
                 StashKind::Files(f) => {
                     if let Some(f) = f.first() {

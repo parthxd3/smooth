@@ -24,11 +24,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
 /// On its way to where the user was writing.
 pub struct Pasting {
-    what: Option<StashKind>,
-    to: isize,
-    since: Instant,
+    pub what: Option<StashKind>,
+    pub to: isize,
+    pub since: Instant,
     /// Since when that window has the keyboard.
-    there: Option<Instant>,
+    pub there: Option<Instant>,
 }
 /// On the pointer, on its way into another program.
 pub struct Taking {
@@ -63,9 +63,20 @@ const LARGE: usize = 12;
 impl App {
     /// Something was copied somewhere.
     pub fn copied(&mut self, c: Copied) {
+        self.fetched(&c);
         // A code that was just offered is already there.
         if let (StashKind::Text(t), Some(code)) = (&c.kind, &self.st.code) {
             if *t == code.digits {
+                return;
+            }
+        }
+        if let (StashKind::Text(t), true) = (&c.kind, self.st.cfg.feeds.clean_links && !self.run.hands_off) {
+            if let Some(clean) = smooth_core::tidy::link(t) {
+                // Our own copies are not told about, so it is kept here.
+                let clean = StashKind::Text(clean);
+                if self.put(&clean) && self.st.cfg.feeds.clipboard {
+                    self.keep(clean);
+                }
                 return;
             }
         }
@@ -147,6 +158,7 @@ impl App {
     }
     pub fn open_clips(&mut self) {
         self.st.drafts.insert(Field::Clips, TextBox::default());
+        self.st.marks.clear();
         self.st.now = util::local_now();
         self.sort_clips(Sort::All);
         self.set_field(Some(Field::Clips));
@@ -207,6 +219,7 @@ impl App {
                 let act = match k {
                     VK_RETURN if ctrl => Act::StashCopy(id),
                     VK_RETURN => Act::Paste(id),
+                    VK_SPACE if ctrl => deed(move |a| a.mark_clip(id)),
                     VK_P if ctrl => Act::StashPin(id),
                     // These belong to the text of the search as long as they can do something there.
                     VK_C if ctrl && text.is_none_or(|t| t.selected().is_empty()) => Act::StashCopy(id),
@@ -226,7 +239,7 @@ impl App {
     // Using it.
 
     /// Put it on the clipboard, if it is still there.
-    fn put(&mut self, k: &StashKind) -> bool {
+    pub fn put(&mut self, k: &StashKind) -> bool {
         // Automatic checks leave the user's clipboard alone.
         if self.run.hands_off {
             return true;
@@ -245,7 +258,11 @@ impl App {
         }
     }
     pub fn copy_item(&mut self, id: u64) {
-        let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
+        if let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) {
+            self.copy_kind(k);
+        }
+    }
+    fn copy_kind(&mut self, k: StashKind) {
         if self.put(&k) {
             self.keep(k);
             self.close(true);
@@ -254,12 +271,19 @@ impl App {
     }
     /// Copy it, go back to the window the user was in, and press Ctrl+V there.
     pub fn paste(&mut self, id: u64) {
-        let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) else { return };
+        if !self.st.marks.is_empty() {
+            return self.paste_marked();
+        }
+        if let Some(k) = self.st.stash.get(id).map(|i| i.kind.clone()) {
+            self.paste_kind(k);
+        }
+    }
+    pub fn paste_kind(&mut self, k: StashKind) {
         let to = self.before();
         // Windows does not pass keys on to a program that may do more than we may.
         let blocked = to == 0 || !wins::exists(to) || wins::is_shell(wins::pid(util::hwnd(to))) || wins::elevated(wins::pid(util::hwnd(to))) && !wins::elevated(std::process::id());
         if blocked || self.run.hands_off {
-            return self.copy_item(id);
+            return self.copy_kind(k);
         }
         // Moving up is for when nobody is looking any more.
         self.close(false);
@@ -384,7 +408,7 @@ impl App {
     // Dragging it into another program.
 
     pub fn take_out(&mut self, id: u64, scale: f32) {
-        let Some(item) = self.st.stash.get(id).cloned() else { return };
+        let Some(item) = self.st.thing(id) else { return };
         let load = match &item.kind {
             StashKind::Text(t) | StashKind::Code { code: t, .. } => Load::Text(t.clone()),
             StashKind::Files(f) => Load::Files(f.clone()),
@@ -489,6 +513,20 @@ impl App {
                 self.dirty |= topic::PILL | topic::NOTES;
             }
         }
+        if let Some(g) = self.st.got.as_mut().filter(|_| t.id == GOT) {
+            g.until = Instant::now() + if yes { Duration::ZERO } else { AGAIN };
+            self.dirty |= topic::PILL | topic::NOTES;
+        }
         self.aside();
+    }
+    /// The same for a download.
+    pub fn got_expires(&mut self) {
+        let now = Instant::now();
+        let Some(g) = self.st.got.as_mut().filter(|g| g.until <= now) else { return };
+        if self.taking.is_some() || matches!(self.hover, Some((_, Slot::Bar(Island::Pill), _))) {
+            g.until = now + LINGER;
+        } else {
+            self.st.got = None;
+        }
     }
 }

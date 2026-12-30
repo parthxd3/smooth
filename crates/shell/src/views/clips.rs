@@ -54,13 +54,17 @@ pub fn draw(ui: &mut Ui) {
     let n = plural(st.clips.len() as u64, "item", "items");
     let w = ui.p.measure(&n, 11.5, 400) + 4.0;
     ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
-    for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
-        let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
+    for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Space", tr("Several")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
+        let (k, w) = (ui.p.measure(key, 11.0, 600) + 12.0, ui.p.measure(what, 11.5, 400));
+        // The last ones are the ones everybody knows, so they may go where words are long.
+        if k + 7.0 + w > foot.w {
+            break;
+        }
+        let k = foot.cut_left(k);
         ui.p.fill(k, 6.0, c.track);
         ui.center(key, k, 11.0, 600, c.dim);
         foot.cut_left(7.0);
-        let w = ui.p.measure(what, 11.5, 400) + 18.0;
-        ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
+        ui.text(what, foot.cut_left(w + 18.0), 11.5, 400, c.faint);
     }
 
     if st.clips.is_empty() {
@@ -165,7 +169,9 @@ fn row(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
         return;
     }
     let mut r = q.inset(5.0, 0.0);
-    tile(ui, i, r.cut_left(44.0).center(43.0, 43.0), 10.0);
+    let t = r.cut_left(44.0).center(43.0, 43.0);
+    tile(ui, i, t, 10.0);
+    badge(ui, i, t);
     r.cut_left(12.0);
     r.cut_right(5.0);
     if n == st.selected {
@@ -177,6 +183,13 @@ fn row(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     let sub = [ago(st, i.at), about(i)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
     ui.text(&sub, rect(r.x, r.y + 28.0, r.w, 17.0), 11.5, 400, c.dim);
 }
+/// Its place among those that are pasted together.
+fn badge(ui: &mut Ui, i: &StashItem, r: Rect) {
+    let Some(n) = ui.st.marks.iter().position(|m| *m == i.id) else { return };
+    let (b, c) = (rect(r.x - 2.0, r.y - 2.0, 19.0, 19.0), ui.c);
+    ui.p.fill(b, 9.5, c.accent);
+    ui.center(&(n + 1).to_string(), b, 11.0, 600, c.on_accent);
+}
 fn cell(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     let (st, c) = (ui.st, ui.c);
     let q = rect(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 6.0);
@@ -187,6 +200,7 @@ fn cell(ui: &mut Ui, i: &StashItem, r: Rect, n: usize) {
     let mut a = q.inset(5.0, 5.0);
     let line = a.cut_bottom(20.0);
     tile(ui, i, a, 11.0);
+    badge(ui, i, a);
     if i.pinned {
         let b = rect(a.right() - 25.0, a.y + 5.0, 20.0, 20.0);
         ui.p.fill(b, 10.0, c.accent);

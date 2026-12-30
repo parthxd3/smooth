@@ -16,7 +16,7 @@ use smooth_platform::tweaks::{Level, Tweak};
 use std::rc::Rc;
 
 pub const W: f32 = 880.0;
-pub const H: f32 = 620.0;
+pub const H: f32 = 660.0;
 const NAV: f32 = 216.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
@@ -30,7 +30,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
-        Page::Ai => (g::BOLT, tr("AI limits")),
+        Page::Ai => (g::SPEED, tr("AI")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
@@ -39,6 +39,9 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Windows => (g::TUNE, tr("Windows options")),
         Page::Startup => (g::POWER, tr("Startup apps")),
         Page::Lights => (g::LAMP, tr("Lights")),
+        Page::Spaces => (g::WINDOW, tr("Workspaces")),
+        Page::Auto => (g::BOLT, tr("Automations")),
+        Page::Clean => (g::DISK, tr("Free up space")),
     }
 }
 
@@ -336,6 +339,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Battery => tr("Battery"),
         Island::Jots => tr("Quick notes"),
         Island::Script => tr("Your command"),
+        Island::Plugins => tr("Plugins"),
         Island::ShowDesktop => tr("Show desktop"),
     }
 }
@@ -499,6 +503,119 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
+        Page::Spaces => {
+            l.section(tr("Workspaces"));
+            for (n, s) in st.spaces.iter().enumerate() {
+                let apps: std::collections::BTreeSet<String> = s.windows.iter().map(|w| st.app_name(&w.app)).chain(s.links.iter().map(|l| short_url(l))).collect();
+                l.button(&s.name, &apps.into_iter().collect::<Vec<_>>().join(", "), tr("Open…"), Act::Open(What::Menu(Menu::Space(n))));
+            }
+            l.field(tr("Remember what is open now"), tr("Under a name, with the place of every window"), Field::Space, tr("Name"));
+            l.field(tr("Add a file or a site"), tr("The workspace, an equals sign, and what to open with it"), Field::SpaceLink, "Work = https://…");
+            l.section(tr("Zones"));
+            let same = |set: &[&str]| cfg.spaces.zones.iter().map(|z| z.as_str()).eq(set.iter().copied());
+            let mut sets: Vec<(String, bool, Act)> = vec![(tr("None").into(), cfg.spaces.zones.is_empty(), Act::Set(Rc::new(|c| c.spaces.zones.clear())))];
+            for ((_, set), name) in smooth_core::spaces::READY.iter().zip([tr("Columns"), tr("Wide"), tr("One large"), tr("Grid")]) {
+                sets.push((name.into(), same(set), Act::Set(Rc::new(move |c| c.spaces.zones = set.iter().map(|z| z.to_string()).collect()))));
+            }
+            l.choose(tr("Ready sets"), "", &sets);
+            for line in &cfg.spaces.zones {
+                let Some((name, part)) = line.split_once('=') else { continue };
+                let gone = line.clone();
+                l.button(name.trim(), &format!("{} %", part.trim()), tr("Remove"), Act::Set(Rc::new(move |c| c.spaces.zones.retain(|x| *x != gone))));
+            }
+            l.field(tr("Add a zone"), tr("A name, then left, top, width and height in percent"), Field::Zone, "Notes = 0 0 30 100");
+            l.note(tr("Hold Win and drag a window, then press Shift: the zones appear, and the window goes into the one under the pointer."));
+            l.section(tr("Always for an app"));
+            for r in &cfg.spaces.rules {
+                let mut what = vec![];
+                if r.top {
+                    what.push(tr("Stay on top").to_string());
+                }
+                if r.large {
+                    what.push(tr("Open maximised").into());
+                }
+                if r.screen > 0 {
+                    what.push(tr("Open on screen {}").replace("{}", &r.screen.to_string()));
+                }
+                if !r.zone.is_empty() {
+                    what.push(tr("Open in zone {}").replace("{}", &r.zone));
+                }
+                let app = r.app.clone();
+                l.button(&st.app_name(&r.app), &what.join(" · "), tr("Remove"), Act::Set(Rc::new(move |c| c.spaces.rules.retain(|x| x.app != app))));
+            }
+            l.note(tr("Right-click an app on the bar and choose what its windows always do."));
+        }
+        Page::Auto => {
+            l.section(tr("When something happens"));
+            for line in &cfg.auto.rules {
+                let Some((when, what)) = line.split_once('=') else { continue };
+                let gone = line.clone();
+                l.button(when.trim(), what.trim(), tr("Remove"), Act::Set(Rc::new(move |c| c.auto.rules.retain(|x| *x != gone))));
+            }
+            l.field(tr("Add an automation"), tr("When, then an equals sign and what to do"), Field::Auto, "headphones = volume 30");
+            l.section(tr("Ready to use"));
+            for r in smooth_core::auto::READY.into_iter().filter(|r| !cfg.auto.rules.iter().any(|x| x == r)) {
+                l.button(r, "", tr("Add"), Act::Set(Rc::new(move |c| c.auto.rules.push(r.into()))));
+            }
+            l.section(tr("Plugins"));
+            for p in &st.plugins {
+                let id = p.id.clone();
+                l.switch(&p.name, &p.about, cfg.plugins.on.contains(&p.id), deed(move |a| a.switch_plugin(&id)));
+            }
+            for (id, why) in &st.plugin_trouble {
+                l.row(id, why, 0.0);
+            }
+            l.button(
+                tr("Folder for plugins"),
+                tr("Each has a folder of its own with a plugin.toml in it"),
+                tr("Open"),
+                deed(|a| {
+                    let _ = std::fs::create_dir_all(crate::plugs::folder());
+                    a.act(Act::Url(crate::plugs::folder().to_string_lossy().into_owned()), a.keyboard());
+                }),
+            );
+            l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(smooth_core::plug::EXAMPLE.into()));
+            l.note(tr("A plugin starts programs, and they can do everything you can. Switch on only what you trust."));
+            l.section(tr("Good to know"));
+            l.note(&format!("{} {}.", tr("Before the equals sign:"), smooth_core::auto::NAMES));
+            l.note(&format!("{} {}.", tr("After it, a program, a file, an address, or one of these:"), smooth_core::binds::NAMES));
+        }
+        Page::Clean => {
+            let Some(r) = &st.room else {
+                l.section(tr("Looking…"));
+                return;
+            };
+            l.section(tr("Nobody needs these any more"));
+            let files = |n: u64, size: u64| format!("{} · {}", plural(n, "file", "files"), bytes(size));
+            if r.temp.0 > 0 {
+                l.button(tr("Old temporary files"), &files(r.temp.0, r.temp.1), tr("Delete…"), Act::Open(What::Menu(Menu::ClearTemp)));
+            } else {
+                l.row(tr("Old temporary files"), tr("None"), 0.0);
+            }
+            if r.bin.0 > 0 {
+                l.button(tr("Recycle Bin"), &files(r.bin.0, r.bin.1), tr("Empty…"), deed(|a| a.empty_bin()));
+            } else {
+                l.row(tr("Recycle Bin"), tr("None"), 0.0);
+            }
+            l.section(tr("Large files in your folders"));
+            if r.large.is_empty() {
+                l.row(tr("None"), "", 0.0);
+            }
+            for (path, size) in &r.large {
+                let p = std::path::Path::new(path);
+                let name = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                l.button(&name(p.file_name()), &format!("{} · {}", bytes(*size), name(p.parent().and_then(|p| p.file_name()))), tr("More…"), Act::Open(What::Menu(Menu::File(path.clone()))));
+            }
+            let idle = crate::auto::idle_apps(st);
+            if !idle.is_empty() {
+                l.section(tr("Apps not opened for three months"));
+                for (id, t) in idle {
+                    l.button(&st.app_name(&id), &smooth_core::i18n::long_date(smooth_core::date::Date::of(t)), tr("Uninstall…"), Act::Open(What::Menu(Menu::Uninstall(id.clone()))));
+                }
+            }
+            l.section(tr("More"));
+            l.button(tr("Windows cleans up by itself"), "", tr("Open settings"), Act::Url("ms-settings:storagesense".into()));
+        }
         Page::Search => {
             l.section(tr("Search"));
             l.pick(
@@ -516,6 +633,7 @@ fn rows(l: &mut List, p: Page) {
                 let gone = line.clone();
                 l.button(name, text, tr("Remove"), Act::Set(Rc::new(move |c| c.search.snippets.retain(|x| *x != gone))));
             }
+            l.toggle(tr("Write them anywhere"), tr("A semicolon and the name, as in ;sig, become the text in any app"), cfg.search.expand, |c| c.search.expand ^= true);
             l.field(tr("Add a text"), tr("A name of one word, an equals sign, and the text"), Field::Snippet, "sig = Kind regards");
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
@@ -619,6 +737,16 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
+            l.toggle(tr("Finished downloads"), tr("They wait there in the same way"), cfg.alerts.downloads, |c| c.alerts.downloads ^= true);
+            if st.battery.is_some() {
+                l.section(tr("Battery"));
+                l.pick(
+                    tr("Charged enough"),
+                    tr("A battery that is not always full lasts for more years"),
+                    picks!(cfg.alerts.battery_high, alerts.battery_high; tr("Off") => 0, "70 %" => 70, "80 %" => 80, "90 %" => 90),
+                );
+                l.pick(tr("Nearly empty"), "", picks!(cfg.alerts.battery_low, alerts.battery_low; tr("Off") => 0, "10 %" => 10, "20 %" => 20, "30 %" => 30));
+            }
             l.section("T3 Code");
             l.pick(
                 tr("Agents"),
@@ -646,7 +774,7 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
-            l.toggle(tr("More shortcuts"), "Win+C, Win+W, Win+J, Win+Y, Win+Shift+C, Win+Shift+T, Win+Shift+F, Win+Alt+0…9", cfg.general.more_keys, |c| c.general.more_keys ^= true);
+            l.toggle(tr("More shortcuts"), "Win+C, W, J, Y, Win+Shift+C, T, F, A, Win+Alt+0…9", cfg.general.more_keys, |c| c.general.more_keys ^= true);
             l.section(tr("Mouse"));
             l.toggle(tr("Drag windows from anywhere"), tr("Hold Win: the left button moves, the right one resizes"), cfg.mouse.drag, |c| c.mouse.drag ^= true);
             l.toggle(tr("Win and the wheel change the volume"), "", cfg.mouse.win_wheel, |c| c.mouse.win_wheel ^= true);
@@ -681,6 +809,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + Shift + C", tr("Colour picker")),
                 ("Win + Shift + T", tr("Keep on top")),
                 ("Win + Shift + F", tr("Focus")),
+                ("Win + Shift + A", tr("Microphone on or off")),
                 ("Win + Alt + 1 2 3", tr("Snap to a third")),
                 ("Win + Alt + 4 5 6 7", tr("Snap to a quarter")),
                 ("Win + Alt + 8 9", tr("Snap to two thirds")),
@@ -694,6 +823,25 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
         }
         Page::Ai => {
+            l.section(tr("Change a selected text with Claude"));
+            l.toggle(tr("Summarise, correct, rewrite, translate"), tr("Off, nothing is ever sent. On, a text goes to Anthropic when you click what to do with it"), cfg.words.on, |c| {
+                c.words.on ^= true
+            });
+            if cfg.words.on {
+                if st.has_key {
+                    l.button(tr("Key for the Claude API"), tr("Kept the way Windows keeps passwords"), tr("Forget"), deed(|a| a.keep_key("")));
+                } else {
+                    l.field(tr("Key for the Claude API"), tr("From platform.claude.com. Every request is billed to its account"), Field::Key, "sk-ant-…");
+                }
+                let models: Vec<Pick> = smooth_core::ask::MODELS.iter().map(|&(n, id)| (n, cfg.words.model == id, Rc::new(move |c: &mut Config| c.words.model = id.into()) as Change)).collect();
+                l.pick(tr("Model"), tr("The first is the most able, the last the cheapest"), &models);
+                let own = crate::ask::into(st);
+                l.field(tr("Translate into"), "", Field::Into, &own);
+                let key = "Win+Alt+C = change text";
+                if !cfg.general.shortcuts.iter().any(|s| s.ends_with("= change text")) {
+                    l.button(tr("Keys for the selected text"), "Win + Alt + C", tr("Add"), Act::Set(Rc::new(move |c| c.general.shortcuts.push(key.into()))));
+                }
+            }
             l.section(tr("Where the numbers come from"));
             match st.found.t3 {
                 Some(n) => {
@@ -787,6 +935,7 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.note(tr("Login codes are forgotten when Smooth closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
+            l.toggle(tr("Take the tracking out of links"), tr("Copied addresses lose what only tells where you came from"), cfg.feeds.clean_links, |c| c.feeds.clean_links ^= true);
             l.section(tr("What goes online"));
             l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));

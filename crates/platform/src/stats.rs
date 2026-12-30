@@ -77,28 +77,72 @@ pub struct Sampler {
 /// goes to every drive; how busy they are is another matter and is asked every time.
 const DISKS_EVERY: Duration = Duration::from_secs(10);
 
-/// Every process that runs this file.
-pub fn pids_of(exe: &str) -> Vec<u32> {
-    let mut out = vec![];
-    let mut buf = [0u16; 1024];
+/// Go through the processes that let themselves be asked.
+fn processes(f: &mut dyn FnMut(u32, HANDLE)) {
     unsafe {
-        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
         let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut more = Process32FirstW(s, &mut e).is_ok();
         while more {
             let pid = e.th32ProcessID;
             if let Some(p) = (pid > 4).then(|| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()).flatten() {
-                let mut len = buf.len() as u32;
-                if QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok() && String::from_utf16_lossy(&buf[..len as usize]).eq_ignore_ascii_case(exe) {
-                    out.push(pid);
-                }
+                f(pid, p);
                 let _ = CloseHandle(p);
             }
             more = Process32NextW(s, &mut e).is_ok();
         }
         let _ = CloseHandle(s);
     }
+}
+fn file_of(p: HANDLE, buf: &mut [u16; 1024]) -> String {
+    let mut len = buf.len() as u32;
+    unsafe { QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.map(|_| String::from_utf16_lossy(&buf[..len as usize])).unwrap_or_default()
+}
+/// When it began, and the processor time it has had.
+fn times_of(p: HANDLE) -> (u64, u64) {
+    let (mut a, mut b, mut k, mut u) = Default::default();
+    let _ = unsafe { GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u) };
+    (ft(a), ft(k) + ft(u))
+}
+
+/// Every process that runs this file.
+pub fn pids_of(exe: &str) -> Vec<u32> {
+    let (mut out, mut buf) = (vec![], [0u16; 1024]);
+    processes(&mut |pid, p| {
+        if file_of(p, &mut buf).eq_ignore_ascii_case(exe) {
+            out.push(pid);
+        }
+    });
     out
+}
+
+/// The processor time everything has had until some moment. Compared with now it says who has been busy since, and
+/// nothing has to be measured in between. What has ended meanwhile is not in it.
+pub struct Since(HashMap<u32, (u64, u64)>);
+impl Since {
+    pub fn now() -> Since {
+        let mut all = HashMap::new();
+        processes(&mut |pid, p| {
+            all.insert(pid, times_of(p));
+        });
+        Since(all)
+    }
+    /// The programs that were busiest, with their part of all the time, 0-1.
+    pub fn busiest(&self, n: usize) -> Vec<(String, f32)> {
+        let (mut by, mut buf) = (HashMap::<String, u64>::new(), [0u16; 1024]);
+        processes(&mut |pid, p| {
+            let (created, used) = times_of(p);
+            let before = self.0.get(&pid).filter(|b| b.0 == created).map_or(0, |b| b.1);
+            if used > before {
+                *by.entry(file_of(p, &mut buf)).or_default() += used - before;
+            }
+        });
+        let all = by.values().sum::<u64>().max(1) as f32;
+        let mut v: Vec<_> = by.into_iter().filter(|x| !x.0.is_empty()).map(|(exe, t)| (exe, t as f32 / all)).collect();
+        v.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        v.truncate(n);
+        v
+    }
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -238,33 +282,19 @@ impl Sampler {
         let (_, total) = cpu_times();
         let dt = total.saturating_sub(self.process_total).max(1);
         let mut buf = [0u16; 1024];
-        unsafe {
-            let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return vec![] };
-            let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-            let mut more = Process32FirstW(s, &mut e).is_ok();
-            while more {
-                let pid = e.th32ProcessID;
-                if let Some(p) = (pid > 4).then(|| OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()).flatten() {
-                    let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
-                    let _ = GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32);
-                    let (mut a, mut b, mut k, mut u) = Default::default();
-                    let _ = GetProcessTimes(p, &mut a, &mut b, &mut k, &mut u);
-                    let mut len = buf.len() as u32;
-                    let exe = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).map(|_| String::from_utf16_lossy(&buf[..len as usize])).unwrap_or_default();
-                    let _ = CloseHandle(p);
-                    let (created, used) = (ft(a), ft(k) + ft(u));
-                    let cpu = process_cpu(self.per_process.get(&pid).copied(), created, used, dt);
-                    seen.insert(pid, (created, used));
-                    if !exe.is_empty() {
-                        let entry = by_exe.entry(exe).or_insert((0.0, 0));
-                        entry.0 += cpu;
-                        entry.1 += c.PrivateUsage as u64;
-                    }
-                }
-                more = Process32NextW(s, &mut e).is_ok();
+        processes(&mut |pid, p| {
+            let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
+            let _ = unsafe { GetProcessMemoryInfo(p, &mut c as *mut _ as _, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32) };
+            let (created, used) = times_of(p);
+            let exe = file_of(p, &mut buf);
+            let cpu = process_cpu(self.per_process.get(&pid).copied(), created, used, dt);
+            seen.insert(pid, (created, used));
+            if !exe.is_empty() {
+                let entry = by_exe.entry(exe).or_insert((0.0, 0));
+                entry.0 += cpu;
+                entry.1 += c.PrivateUsage as u64;
             }
-            let _ = CloseHandle(s);
-        }
+        });
         self.per_process = seen;
         self.process_total = total;
         self.top_at = Some(now);
@@ -311,7 +341,7 @@ fn busy(was: (i64, i64), now: (i64, i64)) -> f32 {
     (1.0 - idle as f64 / time as f64).clamp(0.0, 1.0) as f32
 }
 /// Ask a drive something that needs no rights and does not wake it up.
-fn ask<T: Default>(path: &str, code: u32) -> Option<T> {
+pub(crate) fn ask<T: Default>(path: &str, code: u32) -> Option<T> {
     unsafe {
         let h = CreateFileW(&HSTRING::from(path), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None).ok()?;
         let (mut out, mut n) = (T::default(), 0u32);
@@ -352,6 +382,18 @@ pub fn disks() -> Vec<Disk> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn who_has_been_busy_since() {
+        let since = Since::now();
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(120) {
+            std::hint::black_box(cpu_times());
+        }
+        let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let v = since.busiest(1000);
+        assert!(v.iter().any(|x| x.0.eq_ignore_ascii_case(&me) && x.1 > 0.0));
+        assert!(v.iter().map(|x| x.1).sum::<f32>() <= 1.001);
+    }
     #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);

@@ -1,8 +1,9 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
 use crate::Post;
+use smooth_core::typed::{Stroke, Typed};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::RwLock;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
@@ -27,6 +28,8 @@ pub enum Key {
     Sound,
     /// Alt+Tab pressed; true goes backwards.
     Switch(bool),
+    /// The same with the key above Tab, among the windows of one app.
+    SwitchApp(bool),
     /// Alt released: go to the chosen window.
     SwitchDone,
     /// A key pressed while the switcher is open.
@@ -48,16 +51,22 @@ pub enum Key {
     OnTop,
     /// Win+Shift+F: the focus timer.
     FocusTimer,
+    /// Win+Shift+A: the microphone off for every program, or on again.
+    MicOff,
     /// Win+Alt+1…9 and 0: a place on the screen for the window in front, counted from 0.
     Snap(u8),
     /// Win+Alt and a letter: films and pictures of the screen, also in games.
     Capture(Take),
     /// A window was taken with Win and the mouse: bring it to the front.
     Raise(isize),
+    /// It is over that point with Shift held, or Shift was let go of.
+    Zones(Option<(i32, i32)>),
     /// And let go of at that point of the desktop.
     Dropped(isize, i32, i32),
     /// A shortcut of the user's own, by its place in the list.
     Custom(usize),
+    /// The name of a text at hand was typed somewhere: its place in the list, and how many characters it replaces.
+    Expand(usize, usize),
     /// A shortcut that belongs to Windows, but Windows did not get to see it. With Shift?
     Native(u16, bool),
 }
@@ -107,6 +116,66 @@ pub fn set_custom(list: Vec<(u8, u16)>) {
 }
 fn custom(list: &[(u8, u16)], mods: u8, vk: u16) -> Option<usize> {
     list.iter().position(|c| *c == (mods, vk))
+}
+/// The names of the texts at hand, in small letters. Without any, nobody looks at what is typed.
+static NAMES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+static EXPAND: AtomicBool = AtomicBool::new(false);
+pub fn set_names(list: Vec<String>) {
+    EXPAND.store(!list.is_empty(), Relaxed);
+    if let Ok(mut n) = NAMES.write() {
+        *n = list;
+    }
+}
+/// The window the names are typed in.
+static WRITING: AtomicIsize = AtomicIsize::new(0);
+/// What this key writes in the window in front, whose keyboard may be another one than ours.
+fn stroke(vk: u16, scan: u32) -> Stroke {
+    unsafe {
+        let v = VIRTUAL_KEY(vk);
+        let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
+        let (ctrl, alt) = (held(VK_CONTROL), held(VK_MENU));
+        if v == VK_BACK {
+            return if ctrl || alt { Stroke::Else } else { Stroke::Back };
+        }
+        // Both together are AltGr, which makes letters.
+        if ctrl != alt || held(VK_LWIN) || held(VK_RWIN) {
+            return Stroke::Else;
+        }
+        let front = GetForegroundWindow();
+        if WRITING.swap(front.0 as isize, Relaxed) != front.0 as isize {
+            return Stroke::Else;
+        }
+        let mut state = [0u8; 256];
+        for (k, on) in [(VK_SHIFT, held(VK_SHIFT)), (VK_CONTROL, ctrl), (VK_MENU, alt)] {
+            state[k.0 as usize] = if on { 0x80 } else { 0 };
+        }
+        state[VK_CAPITAL.0 as usize] = (GetKeyState(VK_CAPITAL.0 as i32) & 1) as u8;
+        let mut out = [0u16; 4];
+        // 4: leave alone what a dead key has begun.
+        let n = ToUnicodeEx(vk as u32, scan, &state, &mut out, 4, Some(GetKeyboardLayout(GetWindowThreadProcessId(front, None))));
+        match char::decode_utf16(out[..n.max(0) as usize].iter().copied()).next() {
+            Some(Ok(c)) if n == 1 && !c.is_control() => Stroke::Char(c),
+            _ => Stroke::Else,
+        }
+    }
+}
+/// Take back that many characters and write a text instead. For a text of one line.
+pub fn write_over(erase: usize, text: &str) -> bool {
+    let mut all = vec![];
+    for _ in 0..erase {
+        all.extend([press(VK_BACK, false), press(VK_BACK, true)]);
+    }
+    for unit in text.encode_utf16() {
+        for up in [false, true] {
+            let mut i = press(VIRTUAL_KEY(0), up);
+            unsafe {
+                i.Anonymous.ki.wScan = unit;
+                i.Anonymous.ki.dwFlags |= KEYEVENTF_UNICODE;
+            }
+            all.push(i);
+        }
+    }
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) as usize == all.len() }
 }
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
@@ -323,6 +392,11 @@ impl Machine {
             self.alt_kept = true;
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::Switch(self.shift)) };
         }
+        let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+        if vk == ABOVE_TAB && self.alt && self.down[VK_LMENU.0 as usize] && !ctrl && !self.win && on.alt_tab {
+            self.alt_kept = true;
+            return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchApp(self.shift)) };
+        }
         // Ctrl+Esc is the standard Windows fallback for Start; Ctrl+Shift+Esc stays Task Manager.
         if on.win && v == VK_ESCAPE && !self.win && !self.alt && !self.shift && (self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize]) {
             return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Win) };
@@ -370,6 +444,7 @@ impl Machine {
                     0x59 if on.more && !self.shift => Some(Key::ScreenTime),
                     0x54 if on.more && self.shift => Some(Key::OnTop),
                     0x46 if on.more && self.shift => Some(Key::FocusTimer),
+                    0x41 if on.more && self.shift => Some(Key::MicOff),
                     _ => None,
                 };
                 if let Some(k) = k {
@@ -429,8 +504,12 @@ pub fn windows_does(d: Does) -> bool {
 }
 
 thread_local! {
+    static TYPED: RefCell<Typed> = RefCell::default();
     static STATE: RefCell<(Machine, Option<Post<Key>>)> = RefCell::new((Machine::default(), None));
 }
+
+/// The key above Tab, whatever is written on it. The number belongs to no other key.
+const ABOVE_TAB: u16 = 0x0E;
 
 const OURS: usize = 0x534d_4f4f;
 
@@ -462,8 +541,15 @@ fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
 }
 /// Press Ctrl+V for the user.
 pub fn paste() {
+    with_ctrl(VK_V);
+}
+/// Press Ctrl+C for the user.
+pub fn copy() {
+    with_ctrl(VK_C);
+}
+fn with_ctrl(k: VIRTUAL_KEY) {
     unsafe {
-        SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
+        SendInput(&[press(VK_CONTROL, false), press(k, false), press(k, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
@@ -507,7 +593,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         }
                     }
                     let was = m.win;
-                    let v = m.step(k.vkCode as u16, down, &on, k.time, injected);
+                    let vk = if k.scanCode == 0x29 && !k.flags.contains(LLKHF_EXTENDED) { ABOVE_TAB } else { k.vkCode as u16 };
+                    let v = m.step(vk, down, &on, k.time, injected);
                     if m.win != was && crate::haul::wanted() || was && !m.win {
                         let _ = PostThreadMessageW(GetCurrentThreadId(), crate::haul::WATCH, WPARAM(m.win as usize), LPARAM(0));
                     }
@@ -516,7 +603,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     }
                     if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
                         // Before the shell gets to it, so the next key already goes to the switcher.
-                        if matches!(key, Key::Switch(_)) {
+                        if matches!(key, Key::Switch(_) | Key::SwitchApp(_)) {
                             SWITCHING.store(true, Relaxed);
                         }
                         p(key);
@@ -528,6 +615,20 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 if v.swallow {
                     return LRESULT(1);
+                }
+                let modifier = matches!(k.vkCode, 0x10..=0x12 | 0x14 | 0xA0..=0xA5);
+                if down && !injected && !modifier && EXPAND.load(Relaxed) {
+                    let s = stroke(k.vkCode as u16, k.scanCode);
+                    let found = NAMES.read().ok().and_then(|n| TYPED.with_borrow_mut(|t| t.step(s, k.time, &n)));
+                    if let Some((n, erase)) = found {
+                        STATE.with_borrow_mut(|(m, post)| {
+                            m.eaten[k.vkCode as usize & 255] = true;
+                            if let Some(p) = post.as_ref() {
+                                p(Key::Expand(n, erase));
+                            }
+                        });
+                        return LRESULT(1);
+                    }
                 }
             }
         }
@@ -616,6 +717,26 @@ mod tests {
             assert!(run(&mut Machine::default(), &on, &keys).iter().all(|v| v.key.is_none() && !v.swallow));
         }
         assert!(run(&mut Machine::default(), &On { alt_z: false, ..on }, &[(alt, true), (z, true)]).iter().all(|v| !v.swallow));
+    }
+    #[test]
+    fn win_shift_a_switches_the_microphone_off() {
+        let keys = [(LWIN, true), (VK_LSHIFT.0, true), (0x41, true)];
+        let key = |on: &On| run(&mut Machine::default(), on, &keys).last().unwrap().key;
+        assert_eq!(key(&ALL), Some(Key::MicOff));
+        assert_eq!(key(&On { more: false, ..ALL }), None, "handed back to Windows");
+    }
+    #[test]
+    fn the_key_above_tab_stays_with_the_app() {
+        let (alt, shift) = (VK_LMENU.0, VK_LSHIFT.0);
+        let v = run(&mut Machine::default(), &ALL, &[(alt, true), (ABOVE_TAB, true), (ABOVE_TAB, false), (alt, false)]);
+        assert_eq!(v[1].key, Some(Key::SwitchApp(false)));
+        // Or the menu of the window in front would open.
+        assert!(v[1].swallow && v[2].swallow && v[3].mask);
+        assert_eq!(run(&mut Machine::default(), &ALL, &[(alt, true), (shift, true), (ABOVE_TAB, true)])[2].key, Some(Key::SwitchApp(true)));
+        for keys in [vec![(ABOVE_TAB, true)], vec![(VK_RMENU.0, true), (ABOVE_TAB, true)], vec![(VK_LCONTROL.0, true), (alt, true), (ABOVE_TAB, true)]] {
+            assert!(run(&mut Machine::default(), &ALL, &keys).iter().all(|v| v.key.is_none() && !v.swallow));
+        }
+        assert!(!run(&mut Machine::default(), &On { alt_tab: false, ..ALL }, &[(alt, true), (ABOVE_TAB, true)])[1].swallow);
     }
     #[test]
     fn films_can_be_made_in_games() {

@@ -22,6 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    /// Something to go on with, now that the slow part is done.
+    Then(Box<dyn FnOnce(&mut crate::app::App) + Send>),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
@@ -47,6 +49,8 @@ pub enum Msg {
     Installed(Result<(), String>),
     /// What the command of one's own said.
     Script(String),
+    /// Something came from the phone.
+    Phone(os::phone::Event),
     /// From whoever makes films of the screen.
     Capture(os::record::Event),
     /// A picture of the screen is there, or why not.
@@ -54,6 +58,8 @@ pub enum Msg {
     /// The newest films and pictures.
     Films(Vec<String>),
     Copied(Copied),
+    /// A download is complete.
+    Landed(String),
     /// The pointer moves with something dragged out of the stash.
     Dragged,
     /// It has been let go; `true` when somebody took it.
@@ -317,6 +323,20 @@ pub fn recent(link: &Link) {
     let link = link.clone();
     thread("recent", move || link.send(Msg::Recent(os::apps::recent(6))));
 }
+/// Do something slow, and go on with what came of it.
+pub fn work<T: Send + 'static>(link: &Link, name: &str, slow: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut crate::app::App, T) + Send + 'static) {
+    let link = link.clone();
+    thread(name, move || {
+        let x = slow();
+        link.send(Msg::Then(Box::new(move |a| then(a, x))));
+    });
+}
+/// Ask what an app offers in its menu.
+pub fn jumps(ids: Vec<String>) -> Receiver<Vec<os::jumps::Jump>> {
+    let (tx, rx) = channel();
+    thread("jumps", move || drop(tx.send(os::jumps::of(&ids, 6))));
+    rx
+}
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
@@ -569,33 +589,50 @@ pub fn choose_icon(link: &Link, id: String) {
 static SCRIPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Run the command of the island of one's own, unseen, and say its first line. One at a time, and none for longer than ten seconds.
 pub fn script(link: &Link, command: &str) {
-    use std::io::Read;
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const NO_WINDOW: u32 = 0x0800_0000;
     if SCRIPT.swap(true, SeqCst) {
         return;
     }
     let (link, command) = (link.clone(), command.to_string());
     thread("script", move || {
-        let child = Command::new("cmd.exe").raw_arg(format!("/d /c {command}")).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(NO_WINDOW).spawn();
-        let said = child.ok().and_then(|mut c| {
-            let mut out = c.stdout.take()?;
-            let (tx, rx) = channel();
-            std::thread::spawn(move || {
-                let mut b = vec![];
-                let _ = out.by_ref().take(4096).read_to_end(&mut b);
-                let _ = tx.send(b);
-            });
-            let b = rx.recv_timeout(Duration::from_secs(10)).ok();
-            let _ = c.kill();
-            let _ = c.wait();
-            b
-        });
-        let line = said.map(|b| smooth_core::layout::first_line(&String::from_utf8_lossy(&b), 60)).unwrap_or_default();
+        let line = run(&command, None, "", Some(Duration::from_secs(10))).map(|s| smooth_core::layout::first_line(&s, 60)).unwrap_or_default();
         SCRIPT.store(false, SeqCst);
         link.send(Msg::Script(line));
     });
+}
+/// Run a command without a window and hear what it says for at most `wait`. Without that, only start it. What the user
+/// typed goes along beside the command, never as a part of it.
+pub fn run(command: &str, dir: Option<&std::path::Path>, text: &str, wait: Option<Duration>) -> Option<String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let mut c = Command::new("cmd.exe");
+    c.raw_arg(format!("/d /c {command}"))
+        .env("SMOOTH_TEXT", text)
+        .stdin(Stdio::null())
+        .stdout(if wait.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stderr(Stdio::null())
+        .creation_flags(NO_WINDOW);
+    if let Some(d) = dir {
+        c.current_dir(d);
+    }
+    let mut c = c.spawn().ok()?;
+    let Some(wait) = wait else { return Some(String::new()) };
+    let mut out = c.stdout.take()?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut b = vec![];
+        let _ = out.by_ref().take(16 << 10).read_to_end(&mut b);
+        let _ = tx.send(b);
+    });
+    let b = rx.recv_timeout(wait).ok();
+    if b.is_none() {
+        // What it started would go on without it, and one more would come each time.
+        let _ = Command::new("taskkill.exe").args(["/T", "/F", "/PID", &c.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(NO_WINDOW).status();
+    }
+    let _ = c.kill();
+    let _ = c.wait();
+    b.map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 /// A picture of one screen as it is now, into a file.
@@ -630,4 +667,27 @@ pub fn startup_set(link: &Link, i: os::startup::Item, on: bool) {
     let link = link.clone();
     // Windows may ask the user first, and waits for the answer.
     thread("startup", move || link.send(Msg::StartupSet(os::startup::set(i.place, &i.key, on).err().map(|e| e.message()))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    #[test]
+    fn commands_are_heard_and_do_not_stay() {
+        let dir = std::env::temp_dir();
+        let long = Some(Duration::from_secs(20));
+        assert_eq!(run("echo one&& echo two", None, "", long).unwrap().lines().map(str::trim).collect::<Vec<_>>(), ["one", "two"]);
+        // What was typed is not a part of the command.
+        assert!(run("set SMOOTH_TEXT", None, "a & b | c", long).unwrap().trim().ends_with("=a & b | c"));
+        let here = run("cd", Some(&dir), "", long).unwrap();
+        assert_eq!(std::path::Path::new(here.trim()).canonicalize().unwrap(), dir.canonicalize().unwrap());
+        // One that hangs goes away with everything it has started: nobody writes the file any more.
+        let file = dir.join(format!("smooth-run-{}.txt", std::process::id()));
+        let since = Instant::now();
+        assert_eq!(run(&format!("cmd /c \"ping -n 4 127.0.0.1 >nul & echo late> {}\"", file.display()), None, "", Some(Duration::from_millis(400))), None);
+        assert!(since.elapsed() < Duration::from_millis(2900), "{:?}", since.elapsed());
+        std::thread::sleep(Duration::from_millis(3500));
+        assert!(!file.exists());
+    }
 }

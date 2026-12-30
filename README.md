@@ -37,8 +37,12 @@ notification, a volume change, a microphone or camera in use, a login code to co
 - stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
 
+A finished download waits there to be dragged where it belongs, and a meeting with a link gets a button to join it.
+
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
+<kbd>Ctrl</kbd>+<kbd>Space</kbd> marks several to paste in a row, and a right click changes capitals, tidies JSON or takes the tracking out of a link.
+Short texts with a name can be typed in any program: a semicolon and the name, such as `;sig`, becomes the text.
 
 **A screenshot** flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
 closer look and draw on it. If you do nothing, it goes away by itself, and is in the list if you need it later.
@@ -48,6 +52,22 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 **Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
+
+Files found there have a preview, and can be renamed, copied, moved, packed and deleted on the spot.
+
+**Workspaces** remember which windows are open, where they are, and which files and sites belong to them. A click, a shortcut or a word in the
+search brings all of it back. Under *Settings → Workspaces* you can also divide the screen into zones of your own. What the windows of an app
+always do (stay on top, open maximised, on one screen, in one zone) is in its menu on the bar, together with its recent files and tasks.
+
+**Automations** do something when something happens: `headphones = spotify:; volume 30`, `weekdays 18:00 = quiet on`. *Settings → Automations*
+lists what is understood. Nothing is watched for them: Windows says when things change.
+
+**Your phone** can send files and text to the computer, and fetch them, without an app. Search for *Phone* and point its camera at the code.
+Both have to be in the same network, and the page is only there while the panel is open. The connection is not encrypted, so use it in networks you
+trust. Windows may ask once whether Smooth may be reached from the network.
+
+**Claude** can summarise, correct, rewrite, shorten or translate a selected text, and put the result where the text was. It is off until you switch it on
+under *Settings → AI* and enter a key of your own for the [Claude API](https://platform.claude.com), which bills your account for each request.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
@@ -59,7 +79,7 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 **Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
 
-**Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
+**Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume and an output for every app, USB drives to unplug safely, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
 
 **Capture** opens with <kbd>Alt</kbd>+<kbd>Z</kbd>: record the screen, save what happened in the last seconds, or take a picture, also in
@@ -72,7 +92,8 @@ under *Settings → Desktop widgets* and drag them where you like.
 volume over the bar, and everywhere with <kbd>Win</kbd>.
 
 **Windows itself** has its options in one place under *Settings → Windows options*, and *Startup apps* shows what starts when you sign in,
-with a switch for each.
+with a switch for each. *Free up space* finds old temporary files, large files, and apps you have not opened for months, and deletes nothing
+without asking.
 
 **Lights** of the motherboard, the graphics card, the case and the mouse follow the desktop: one colour, two that flow, a rainbow, fire, the
 music, the load of the processor or what is on the screen. Off until you switch it on under *Settings → Lights*, where each device can also
@@ -105,9 +126,10 @@ or another language is [a small change](CONTRIBUTING.md#languages).
 | <kbd>Win</kbd>+<kbd>Ctrl</kbd>+<kbd>V</kbd> | volume of each app, and where the sound goes |
 | <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
-| <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
+| <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows; with the key above <kbd>Tab</kbd> only those of the app in front |
+| <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> | the microphone off for every program, or on again |
 | <kbd>Alt</kbd>+<kbd>Z</kbd> | the panel to record the screen |
-| <kbd>Win</kbd>+drag | moves the window under the pointer; with the right button it is resized |
+| <kbd>Win</kbd>+drag | moves the window under the pointer; with the right button it is resized; <kbd>Shift</kbd> shows your zones |
 | <kbd>Win</kbd>+wheel | volume |
 | <kbd>Win</kbd>+<kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>0</kbd> | puts the window in front in a third, a quarter, two thirds or the centre of the screen |
 | middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
@@ -193,6 +215,9 @@ else talks to the network only once you switch it on:
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
 | Connections | only the computers you connect to |
+| A text for Claude | that text and what to do with it, to [Anthropic](https://www.anthropic.com), each time you click what to do. Your key is kept encrypted by Windows |
+| Phone | nothing outside your network; a page on your computer that only somebody with the code can open, while the panel is open |
+| Plugins | whatever the programs do that you switch on |
 
 Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you
 pin one. The clipboard list, pictures included, is a folder on your computer and nothing else. It can be switched off, and
@@ -203,7 +228,7 @@ is only read while the home panel, the pill or login codes need it.
 
 ## Limits from anywhere
 
-*Settings → AI limits → Something else* takes the path of a JSON file or an `https://` address. Whatever can write this
+*Settings → AI → Something else* takes the path of a JSON file or an `https://` address. Whatever can write this
 can put a limit on the bar:
 
 ```json
@@ -216,6 +241,30 @@ can put a limit on the bar:
 `used` is a percentage unless there is an `of`. `resets_at` is a date or Unix seconds, `minutes` is how long the limit runs; both
 may be left out. For several accounts, give a list of these, or `{"accounts": [...]}`. The file is read again every few minutes.
 
+## Plugins
+
+A plugin is a folder with a `plugin.toml` in it, under `%LOCALAPPDATA%\Smooth\plugins`. *Settings → Automations* opens that folder and switches
+plugins on. A plugin runs with your rights, so it can do everything you can: switch on only what you trust.
+
+```toml
+name = "Dice"
+about = "Rolls one"
+
+[[command]]            # in the search: "dice 20"
+name = "Roll a die"
+word = "dice"          # what follows it is in the variable SMOOTH_TEXT
+run = "python roll.py"
+then = "show"          # or "copy", "open", "nothing"
+
+[[island]]             # on the bar: the first line the program says
+name = "Build"
+run = "powershell -File build-state.ps1"
+every = 60             # seconds, and only while the bar can be seen
+click = "https://example.com/builds"
+```
+
+Commands start in the folder of the plugin. One whose answer is shown, copied or opened has 30 seconds for it.
+
 ## Known limits
 
 - Virtual desktops and Win+Tab stay with Windows.
@@ -223,7 +272,8 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 - While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and
   Alt+Tab behave as usual there.
 - Some parts have only been tested with made-up data, because the computer they were written on does not have the hardware:
-  battery, laptop brightness, joining a Wi-Fi network, lights of memory, serial ports.
+  battery, laptop brightness, joining a Wi-Fi network, lights of memory, serial ports, unplugging
+  a USB drive.
 - Telnet, plain TCP and FTP are not encrypted, and FTP over TLS is not supported. Use SSH and SFTP where you can.
 - Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
 
