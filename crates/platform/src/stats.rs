@@ -104,7 +104,7 @@ pub fn pids_of(exe: &str) -> Vec<u32> {
 fn ft(t: FILETIME) -> u64 {
     (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
 }
-fn cpu_times() -> (u64, u64) {
+pub(crate) fn cpu_times() -> (u64, u64) {
     let (mut i, mut k, mut u) = Default::default();
     unsafe {
         let _ = GetSystemTimes(Some(&mut i), Some(&mut k), Some(&mut u));

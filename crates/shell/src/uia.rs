@@ -156,6 +156,38 @@ pub fn publish(a: &App) {
         CHOSEN.set(chosen);
     }
 }
+/// Something in a window that is not one of the shell's surfaces.
+pub struct Shown {
+    pub name: String,
+    /// Nothing: only words to read.
+    pub role: Option<Role>,
+    /// In pixels of the window.
+    pub r: Rect,
+    pub text: Option<String>,
+    pub secret: bool,
+    pub focused: bool,
+}
+/// Say what an ordinary window shows. The places are numbered from 1 in this order.
+pub fn show(win: isize, origin: (i32, i32), title: &str, all: Vec<Shown>) {
+    let mut out = Snap { origin, ..Default::default() };
+    let whole = Rect { x: 0.0, y: 0.0, w: 1e5, h: 1e5 };
+    out.nodes.push(Node { id: GROUP, parent: 0, name: title.into(), role: None, r: whole, value: 0.0, text: None, secret: false, hidden: false });
+    for (i, s) in all.into_iter().enumerate() {
+        if s.focused {
+            out.focus = i + 1;
+        }
+        out.nodes.push(Node { id: i + 1, parent: GROUP, name: s.name, role: s.role, r: s.r, value: 0.0, text: s.text, secret: s.secret, hidden: s.r.h <= 0.0 });
+    }
+    let moved = snap(win).focus != out.focus && out.focus != 0;
+    let focus = out.focus;
+    SNAPS.with_borrow_mut(|s| s.insert(win, Rc::new(out)));
+    if moved && listening() {
+        let it: IRawElementProviderSimple = Item { win, id: focus }.into();
+        unsafe {
+            let _ = UiaRaiseAutomationEvent(&it, UIA_AutomationFocusChangedEventId);
+        }
+    }
+}
 /// Say something that has no place of its own, such as a notification.
 pub fn announce(a: &App, text: &str) {
     if text.is_empty() || !listening() {
@@ -168,7 +200,7 @@ pub fn announce(a: &App, text: &str) {
         }
     }
 }
-fn listening() -> bool {
+pub fn listening() -> bool {
     unsafe { UiaClientsAreListening().as_bool() }
 }
 /// The keyboard is somewhere else now.

@@ -44,6 +44,17 @@ pub fn data_dir() -> PathBuf {
     base.join(smooth_core::APP)
 }
 
+/// Where Windows keeps downloads and documents, wherever somebody has moved them.
+pub fn folder(id: &GUID) -> Option<PathBuf> {
+    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
+}
+pub fn downloads() -> PathBuf {
+    folder(&FOLDERID_Downloads).unwrap_or_else(std::env::temp_dir)
+}
+pub fn documents() -> PathBuf {
+    folder(&FOLDERID_Documents).unwrap_or_else(downloads)
+}
+
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }

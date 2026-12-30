@@ -1,6 +1,7 @@
 //! Settings. One TOML file; anything missing or wrong falls back to its default.
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::light::{self, Effect};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -203,6 +204,7 @@ pub struct Config {
     pub desk: Desk,
     pub capture: Capture,
     pub mouse: Mouse,
+    pub lights: Lights,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -229,6 +231,8 @@ pub struct General {
     pub welcomed: bool,
     /// Ask GitHub for new versions.
     pub updates: bool,
+    /// Install them while nobody is there.
+    pub auto_update: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -474,6 +478,84 @@ impl Default for Mouse {
     }
 }
 
+/// How lights look, for all of them or for one device.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lamps {
+    pub effect: Effect,
+    /// As `#rrggbb`; empty for the accent colour of the desktop, and for one that goes with the first.
+    pub first: String,
+    pub second: String,
+    /// 1 to 10.
+    pub speed: u8,
+    /// 0 to 100.
+    pub brightness: u8,
+    pub reverse: bool,
+}
+impl Default for Lamps {
+    fn default() -> Self {
+        Self { effect: Effect::Static, first: String::new(), second: String::new(), speed: 4, brightness: 100, reverse: false }
+    }
+}
+impl Lamps {
+    fn repair(&mut self) {
+        for c in [&mut self.first, &mut self.second] {
+            if Color::parse(c).is_none() {
+                c.clear();
+            }
+        }
+        self.speed = self.speed.clamp(1, 10);
+        self.brightness = self.brightness.min(100);
+    }
+    /// With the accent colour where none was chosen.
+    pub fn look(&self, accent: Color) -> light::Look {
+        let first = Color::parse(&self.first).map_or_else(|| light::vivid(accent.bytes()), Color::bytes);
+        let second = Color::parse(&self.second).map_or_else(|| light::partner(first), Color::bytes);
+        light::Look { effect: self.effect, first, second, speed: self.speed, brightness: self.brightness, reverse: self.reverse }
+    }
+    pub fn is(&self, s: &light::Scene) -> bool {
+        self.effect == s.effect && (self.effect.colours() < 1 || self.first == s.first) && (self.effect.colours() < 2 || self.second == s.second) && (!self.effect.has_speed() || self.speed == s.speed)
+    }
+    pub fn take(&mut self, s: &light::Scene) {
+        (self.effect, self.first, self.second, self.speed) = (s.effect, s.first.into(), s.second.into(), s.speed);
+    }
+}
+/// The lights of the computer and of what is connected to it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lights {
+    pub on: bool,
+    /// Through Razer's service, and through OpenRGB if it runs.
+    pub razer: bool,
+    pub openrgb: bool,
+    /// Dark while the computer is locked or its screen is off.
+    pub dark_away: bool,
+    pub dark_quiet: bool,
+    /// A notification makes them flash.
+    pub flash: bool,
+    /// Lamps on each of the two headers for strips.
+    pub strips: [usize; 2],
+    /// Devices nobody touches.
+    pub alone: Vec<String>,
+    pub all: Lamps,
+    /// Devices with a look of their own.
+    pub own: BTreeMap<String, Lamps>,
+}
+impl Default for Lights {
+    fn default() -> Self {
+        Self { on: false, razer: true, openrgb: true, dark_away: true, dark_quiet: false, flash: false, strips: [60; 2], alone: vec![], all: Lamps::default(), own: BTreeMap::new() }
+    }
+}
+impl Lights {
+    /// The look of one device, or of all.
+    pub fn of(&mut self, device: Option<&str>) -> &mut Lamps {
+        match device {
+            Some(d) => self.own.entry(d.into()).or_default(),
+            None => &mut self.all,
+        }
+    }
+}
+
 /// Films and pictures of the screen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -542,6 +624,7 @@ impl Default for General {
             week_starts_monday: true,
             welcomed: false,
             updates: true,
+            auto_update: true,
         }
     }
 }
@@ -673,6 +756,7 @@ impl Config {
             desk: section(&t, "desk"),
             capture: section(&t, "capture"),
             mouse: section(&t, "mouse"),
+            lights: section(&t, "lights"),
         };
         c.repair();
         c
@@ -712,6 +796,9 @@ impl Config {
         self.capture.fps = self.capture.fps.clamp(15, 144);
         self.capture.quality = self.capture.quality.min(2);
         self.capture.keep_seconds = self.capture.keep_seconds.clamp(10, 300);
+        self.lights.all.repair();
+        self.lights.own.values_mut().for_each(Lamps::repair);
+        self.lights.strips = self.lights.strips.map(|n| n.clamp(1, 256));
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.alerts.quiet_from %= 1440;
         self.alerts.quiet_to %= 1440;

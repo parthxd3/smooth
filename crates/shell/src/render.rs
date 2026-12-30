@@ -60,6 +60,16 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
+        if let Some(what) = name.strip_prefix("connections-") {
+            gfx.shared.cut();
+            let Some((w, h, px)) = crate::term::picture(&gfx, st.pal, what, scale) else {
+                eprintln!("unknown view: {name}");
+                std::process::exit(2);
+            };
+            os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &Pixels { w, h, bgra: px })?;
+            gfx.shared.cut().iter().for_each(|s| eprintln!("does not fit: {s}"));
+            return Ok(());
+        }
         let Some(list) = pick(&mut st, name) else {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
@@ -659,6 +669,27 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             i("Old Updater", Place::Everyone32, false, true, None),
             i("regedit", Place::UserFolder, false, false, None),
         ]);
+    }
+    {
+        use os::lights::{Device, Kind};
+        let d = |id: &str, name: &str, kind| Device { id: id.into(), name: name.into(), kind, places: vec![0.5] };
+        st.lights = os::lights::Found {
+            devices: vec![
+                d("board", "Z690 AORUS PRO", Kind::Board),
+                d("header1", "", Kind::Header(1)),
+                d("header2", "", Kind::Header(2)),
+                d("card", "NVIDIA GeForce RTX 4070 Ti", Kind::Card),
+                d("openrgb-ram", "G.Skill Trident Z5", Kind::Memory),
+                d("razer-mouse", "Razer Basilisk V3", Kind::Mouse),
+            ],
+            openrgb: true,
+            pawnio: true,
+        };
+        let l = &mut st.cfg.lights;
+        l.on = true;
+        l.all.take(&smooth_core::light::SCENES[2]);
+        l.alone.push("openrgb-ram".into());
+        l.own.insert("card".into(), smooth_core::config::Lamps { brightness: 60, ..Default::default() });
     }
     st.windows = os::tweaks::Now {
         on: os::tweaks::Tweak::ALL.into_iter().step_by(2).collect(),

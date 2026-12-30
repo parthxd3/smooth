@@ -36,12 +36,16 @@ fn new(exe: &Path) -> PathBuf {
 fn old(exe: &Path) -> PathBuf {
     exe.with_extension("old.exe")
 }
+/// Windows with connections stay open through an update, perhaps through a few. Their file then needs yet another name.
+fn spare(old: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    (2..10).map(|n| old.with_extension(format!("{n}.exe")))
+}
 /// Once nobody needs them any more.
 pub fn clean() {
     clean_beside(&exe());
 }
 pub fn clean_beside(exe: &Path) {
-    for f in [new(exe), old(exe)] {
+    for f in [new(exe), old(exe)].into_iter().chain(spare(&old(exe))) {
         let _ = std::fs::remove_file(f);
     }
 }
@@ -145,6 +149,9 @@ fn make_room(old: &Path, time: Duration) {
     while std::fs::remove_file(old).is_err() && old.exists() && since.elapsed() < time {
         std::thread::sleep(Duration::from_millis(200));
     }
+    if old.exists() {
+        let _ = spare(old).find(|f| std::fs::rename(old, f).is_ok());
+    }
 }
 /// What a program answers to `--version`, if it does so within a moment.
 fn says(exe: &Path) -> Option<String> {
@@ -247,6 +254,17 @@ mod tests {
         let _ = p.kill();
         p.wait().unwrap();
         put(&exe, b"one more").unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // One that is still running from two versions before.
+        let ping = std::fs::read(r"C:\Windows\System32\ping.exe").unwrap();
+        std::fs::write(old(&exe), ping).unwrap();
+        let mut p = Command::new(old(&exe)).args(["-n", "20", "127.0.0.1"]).stdout(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
+        make_room(&old(&exe), Duration::from_millis(100));
+        assert!(!old(&exe).exists());
+        assert!(p.try_wait().unwrap().is_none());
+        let _ = p.kill();
+        p.wait().unwrap();
+        clean_beside(&exe);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }

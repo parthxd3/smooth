@@ -74,6 +74,19 @@ volume over the bar, and everywhere with <kbd>Win</kbd>.
 **Windows itself** has its options in one place under *Settings → Windows options*, and *Startup apps* shows what starts when you sign in,
 with a switch for each.
 
+**Lights** of the motherboard, the graphics card, the case and the mouse follow the desktop: one colour, two that flow, a rainbow, fire, the
+music, the load of the processor or what is on the screen. Off until you switch it on under *Settings → Lights*, where each device can also
+have a look of its own or be left alone. Smooth itself speaks to boards by Gigabyte (with the headers for fans and strips), to some of their
+NVIDIA cards, and to most of the newer devices by Razer. Memory, coolers and everything else follow through [OpenRGB](https://openrgb.org).
+For memory, install [PawnIO](https://pawnio.eu) first, a signed driver, and then OpenRGB with *Install System Service*: Windows lets nobody else
+reach it, and Smooth itself never runs as administrator. The page shows which of the two is missing. Smooth stores nothing in the hardware.
+
+**Connections** to other computers and devices have a window of their own, with tabs: SSH, SFTP, FTP, Telnet, plain TCP and serial ports, and
+PowerShell, the Command Prompt, Git Bash and Linux on this one. Open it from the menu of the bar, or type `ssh user@host` or `com3 115200`
+into Start. It takes over what PuTTY has saved, knows keys, jump hosts and tunnels, and can save a session to a file. Over SFTP and FTP it
+shows the files on the other side; drop some into the window to upload them. SSH is the client that comes with Windows, so your keys, your
+`~/.ssh/config` and the computers you already trust are used. Passwords are asked for each time and never stored.
+
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
 Colours follow the wallpaper. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,
@@ -144,9 +157,11 @@ Visual Studio C++ build tools, and run `cargo build --release`; the program is t
 
 Needs Windows 11 on x64. So far it has run on one build of Windows, 26300.
 
-**Updates** come from inside. When there is a new version, the pill says so; a click shows what is new, and *Update now* brings
-it. Smooth is back within a second or two, with the timer still running. If the new version does not start, the old one takes its place
-again. Nothing is installed without that click, and *Settings → About* has a switch to stop looking.
+**Updates** come from inside, from the latest release on GitHub. When there is a new version, the pill says so; a click shows what is new, and
+*Update now* brings it. Otherwise the installed copy brings it by itself once you have been away for five minutes or have locked the computer,
+and never during a game, a film or a recording. The file must be exactly the one that was published. Smooth is back within a second or two,
+with the timer still running, and if the new version does not start, the old one takes its place again. *Settings → About* has a switch for
+installing by itself, and one to stop looking.
 
 ## What it costs
 
@@ -154,7 +169,7 @@ Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, Dece
 
 | | |
 |---|---|
-| Program file | 5 MB, nothing beside it |
+| Program file | 6 MB, nothing beside it |
 | From starting it to seeing the bar | 120–150 ms |
 | Private memory, one 1080p screen | 25 MB; 36 MB after Start has shown its apps |
 | Private memory, three screens | 37 MB |
@@ -177,6 +192,7 @@ else talks to the network only once you switch it on:
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
+| Connections | only the computers you connect to |
 
 Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you
 pin one. The clipboard list, pictures included, is a folder on your computer and nothing else. It can be switched off, and
@@ -207,7 +223,8 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 - While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and
   Alt+Tab behave as usual there.
 - Some parts have only been tested with made-up data, because the computer they were written on does not have the hardware:
-  battery, laptop brightness, joining a Wi-Fi network.
+  battery, laptop brightness, joining a Wi-Fi network, lights of memory, serial ports.
+- Telnet, plain TCP and FTP are not encrypted, and FTP over TLS is not supported. Use SSH and SFTP where you can.
 - Not tried at all: touch screens, input method editors, games in exclusive full screen, ARM64.
 
 ## The code
@@ -227,6 +244,7 @@ The film and the banner above are code too: see [`film`](film).
 ## Licence
 
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
-MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0. How to speak to lights was learned from
+[OpenRGB](https://openrgb.org), GPL 2.0 or later.
 
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.

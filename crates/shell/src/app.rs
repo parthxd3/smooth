@@ -14,7 +14,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
-use smooth_core::release::{Memory, News, Version};
+use smooth_core::release::{Memory, Moment, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
@@ -22,7 +22,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, keys, lights, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -106,6 +106,8 @@ struct TrayMenu {
 const GIVE_BACK: u32 = 3;
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
+/// Seconds without a key or the mouse after which nobody would see what is said.
+const AWAY: u32 = 60;
 /// How often to look for a new version, in milliseconds.
 const LOOK: u64 = 6 * 60 * 60_000;
 
@@ -141,6 +143,8 @@ pub struct Services {
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
+    /// Once they were switched on.
+    pub lights: Option<Sender<lights::Cmd>>,
     pub loader: Loader,
 }
 impl Services {
@@ -177,6 +181,12 @@ pub struct App {
     pub desk_grab: Option<crate::desk::Grab>,
     /// The profile the bar changed to by itself last, so that it does so once and not against every change by hand.
     pub auto_profile: Option<String>,
+    /// The new version that installs itself, how often that went wrong, and when it was tried last.
+    pub itself: Option<(Version, u8, Instant)>,
+    /// What happened while nobody was there.
+    unsaid: Option<(String, String)>,
+    /// What the lights were told last.
+    lit: Option<lights::Plan>,
     pub filming: crate::capture::Filming,
     /// The corner of a screen the pointer is in: screen and corner.
     pub corner: Option<(usize, usize)>,
@@ -298,6 +308,7 @@ impl App {
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
+            lights: None,
             loader: Loader::new(&link),
         };
         let mut a = App {
@@ -313,6 +324,9 @@ impl App {
             desk: vec![],
             desk_grab: None,
             auto_profile: None,
+            itself: None,
+            unsaid: None,
+            lit: None,
             filming: Default::default(),
             corner: None,
             shown: Shown::default(),
@@ -584,7 +598,7 @@ impl App {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
         }
-        let dance = self.visible && !self.game && playing && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave());
+        let dance = playing && (self.visible && !self.game && !self.motion.reduced && self.screens.iter().any(|s| s.has_wave()) || self.lit.as_ref().is_some_and(lights::Plan::hears));
         let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
         if player != self.listening {
             self.listening = player.clone();
@@ -593,6 +607,7 @@ impl App {
             } else {
                 audio::stop_listening();
                 self.st.levels = [0.0; os::audio::BANDS];
+                lights::SOUND.store(0, Relaxed);
                 let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
                 for s in &self.screens {
                     s.levels(&[0.0; 5], time);
@@ -609,6 +624,8 @@ impl App {
                 self.power();
                 self.profile_of_the_moment();
                 self.screen_time();
+                self.lights();
+                self.update_itself();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -857,10 +874,14 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::Refresh);
                 self.power();
                 self.refresh_power();
+                if let Some(to) = self.to.lights.as_ref().filter(|_| self.lit.is_some()) {
+                    let _ = to.send(lights::Cmd::Again);
+                }
             }
             Ev::Visible(on) => {
                 self.screen_time();
                 self.visible = on;
+                self.lights();
                 self.dirty |= topic::CLOCK;
             }
             Ev::Power => {
@@ -1019,6 +1040,11 @@ impl App {
             Msg::Levels(v) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
                 let Some(v) = active_levels(self.listening.is_some(), playing, v) else { return };
+                // The low notes are what one feels.
+                lights::SOUND.store((v[0].max(v[1]).max(v[2] * 0.8).clamp(0.0, 1.0) * 1000.0) as u32, Relaxed);
+                if self.motion.reduced {
+                    return;
+                }
                 st.levels = v;
                 let flat = v == [0.0; os::audio::BANDS];
                 for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
@@ -1092,6 +1118,10 @@ impl App {
                 self.st.startup = Some(v);
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW | topic::ICONS;
+            }
+            Msg::Lights(f) => {
+                self.st.lights = f;
+                self.dirty |= topic::VIEW;
             }
             Msg::StartupSet(e) => {
                 if let Some(e) = e {
@@ -1255,7 +1285,16 @@ impl App {
                 self.quit();
             }
             Msg::Updated(Err(e)) => {
-                if self.panel() != Some(&What::Update) {
+                // Nobody asked for it, so nobody has to hear about it. It is tried again a few times.
+                let v = self.st.update.newer().map(|r| r.version);
+                let itself = match &mut self.itself {
+                    Some((x, n, _)) if Some(*x) == v => {
+                        *n += 1;
+                        true
+                    }
+                    _ => false,
+                };
+                if self.panel() != Some(&What::Update) && !itself {
                     self.say(tr("That did not work"), &e);
                 }
                 self.st.update.stage = Stage::Failed(e);
@@ -1317,6 +1356,32 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.lights();
+    }
+    /// Tell the lights what they are to do, if that is something else than before.
+    fn lights(&mut self) {
+        let c = &self.st.cfg.lights;
+        if self.run.hands_off || self.run.trial {
+            return;
+        }
+        let dark = c.dark_away && !self.visible || c.dark_quiet && self.st.cfg.alerts.quiet_at(smooth_core::date::minutes(self.st.now).rem_euclid(1440) as u32);
+        let plan = c.on.then(|| {
+            let look = |l: &smooth_core::config::Lamps| {
+                let mut l = l.look(self.st.pal.accent);
+                if dark {
+                    l.brightness = 0;
+                }
+                l
+            };
+            let own = c.own.iter().map(|(id, l)| (id.clone(), Some(look(l)))).chain(c.alone.iter().map(|id| (id.clone(), None))).collect();
+            lights::Plan { look: look(&c.all), own, lamps: c.strips, razer: c.razer, openrgb: c.openrgb }
+        });
+        if plan == self.lit {
+            return;
+        }
+        self.lit.clone_from(&plan);
+        let to = self.to.lights.get_or_insert_with(|| lights::start(self.link.post(Msg::Lights)));
+        let _ = to.send(lights::Cmd::Plan(plan));
     }
     /// Without transparency in Windows there is nothing to blur.
     pub fn solid(&self) -> bool {
@@ -1605,6 +1670,7 @@ impl App {
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
         if game != self.game {
             self.game = game;
+            lights::CALM.store(game, Relaxed);
             if game {
                 self.close(false);
                 self.take_keys();
@@ -1866,6 +1932,7 @@ impl App {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
+                self.st.hosts = crate::term::saved();
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
@@ -1922,6 +1989,9 @@ impl App {
                 if matches!(w, What::Settings(Page::Startup)) {
                     jobs::startup(&self.link);
                 }
+                if let Some(to) = self.to.lights.as_ref().filter(|_| matches!(w, What::Settings(Page::Lights)) && self.lit.is_some()) {
+                    let _ = to.send(lights::Cmd::Search);
+                }
                 let c = &self.st.cfg;
                 let own = if smooth_core::color::Color::parse(&c.look.accent).is_some() { c.look.accent.clone() } else { String::new() };
                 for (f, t) in [
@@ -1929,6 +1999,8 @@ impl App {
                     (Field::Font, &c.look.font),
                     (Field::Github, &c.feeds.github),
                     (Field::Accent, &own),
+                    (Field::Lamp, &c.lights.all.first),
+                    (Field::Lamp2, &c.lights.all.second),
                     (Field::Script, &c.bar.script),
                     (Field::CaptureFolder, &c.capture.folder),
                 ] {
@@ -2056,6 +2128,9 @@ impl App {
                 self.dirty |= topic::PILL;
                 return;
             }
+        }
+        if let Some(to) = self.to.lights.as_ref().filter(|_| self.lit.is_some() && self.st.cfg.lights.flash && self.visible && !self.quiet()) {
+            let _ = to.send(lights::Cmd::Flash);
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
@@ -2229,7 +2304,14 @@ impl App {
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
         match news {
-            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
+            Some(News::Updated) => {
+                let (title, body) = (tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new"));
+                if util::idle_seconds() > AWAY {
+                    self.unsaid = Some((title, body.into()));
+                } else {
+                    self.say_update(&title, body);
+                }
+            }
             Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
             None => {}
         }
@@ -2241,6 +2323,37 @@ impl App {
             t.to = To::Update;
             t.until += Duration::from_secs(6);
         }
+    }
+    /// Every minute: say what happened while nobody was there, or install what is new while nobody is.
+    fn update_itself(&mut self) {
+        let idle = util::idle_seconds();
+        if self.visible && idle < AWAY {
+            if let Some((title, body)) = self.unsaid.take() {
+                self.say_update(&title, &body);
+            }
+        }
+        let c = &self.st.cfg.general;
+        // A copy that was only downloaded, or built just now, is left as it is.
+        if !(c.updates && c.auto_update && crate::install::here()) || self.run.trial || self.run.hands_off || self.st.update.busy() {
+            return;
+        }
+        let Some(r) = self.st.update.newer().cloned() else { return };
+        let before = self.itself.filter(|t| t.0 == r.version);
+        let tried = before.map_or(0, |t| t.1);
+        if before.is_some_and(|t| t.2.elapsed() < Duration::from_millis(LOOK)) {
+            return;
+        }
+        let seen = self.visible;
+        // With something playing, somebody may be watching.
+        let playing = seen && self.st.track.as_ref().is_some_and(|t| t.playing);
+        let busy = self.game || self.st.awake || playing || self.panel().is_some() || self.st.capture.since.is_some();
+        if tried >= 3 || !self.memory.trusts(r.version) || !(Moment { seen, idle: idle as u64, busy }).good() {
+            return;
+        }
+        self.itself = Some((r.version, tried, Instant::now()));
+        self.st.update.stage = Stage::Fetching(0.0);
+        self.dirty |= topic::UPDATE;
+        crate::update::fetch(&self.link, r, false);
     }
     pub fn look_for_update(&mut self) {
         if !self.st.update.busy() {
@@ -2275,7 +2388,9 @@ impl App {
             if looking {
                 return;
             }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
+            let itself = self.st.cfg.general.auto_update && crate::install::here() && self.memory.trusts(v);
+            let body = if itself { tr("It installs itself while you are away") } else { tr("Click to see what is new") };
+            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), body);
         }
     }
     /// A timer goes on in the next copy.
@@ -2342,6 +2457,14 @@ impl App {
         }
         if was.mouse != now.mouse {
             self.take_keys();
+        }
+        if was.lights != now.lights || was.alerts != now.alerts {
+            for (f, was, now) in [(Field::Lamp, &was.lights.all.first, &now.lights.all.first), (Field::Lamp2, &was.lights.all.second, &now.lights.all.second)] {
+                if was != now {
+                    self.st.drafts.insert(f, TextBox::new(now));
+                }
+            }
+            self.lights();
         }
         if was.capture != now.capture {
             self.take_keys();

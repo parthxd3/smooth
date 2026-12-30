@@ -229,6 +229,19 @@ is shown instead.
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.
 
+## Connections
+
+`shell/term` is a program of its own that happens to be in the same file: `smooth --terminal` opens an ordinary window in its own process. The shell can be
+updated, closed or crash without ending somebody's session, and a session that floods the screen takes nothing away from the shell.
+
+`core/terminal.rs` is the terminal: bytes in, cells out, and bytes for keys and the mouse. It knows nothing of Windows and is fed with garbage in the
+tests. `core/hosts.rs` reads what somebody types and what PuTTY has saved. Lines that did not change are not painted again, and nothing runs while nothing comes in.
+
+SSH is `ssh.exe` of Windows in a pseudoconsole, and files come through its `sftp` subsystem, whose packets are in `core/sftp.rs`. That way keys, agents,
+`~/.ssh/config` and known computers are where they are for every other program, and cryptography is left to those who maintain it. Where there is no terminal to
+ask in, `ssh` starts this program again (`SSH_ASKPASS`) to ask for a password. The answer goes straight to `ssh`. Nothing that could be mistaken for an option is
+ever handed to it as an address.
+
 ## Uninstalling
 
 Windows has a list of apps and a list of uninstallers, and nothing that ties one to the other. `core/removal.rs` does, by the name without its
@@ -242,7 +255,9 @@ process means nothing. An app counts as gone when its entry is, and only then do
 ## Updating
 
 `shell/update.rs` does it, `core/release.rs` reads what GitHub says. Smooth looks for a new version 40 seconds after it starts and every six hours, and tells about each
-version once. It never installs anything by itself.
+version once. The installed copy also brings itself up to date, if nobody has touched the computer for a while or it is locked, and nothing would be
+interrupted: no game, film, music, recording or open panel. A switch in the settings turns that off. A copy that was only downloaded or built is left as it is,
+and a version that has failed here once is not tried again by itself.
 
 A release counts if it is neither a draft nor a preview, its number is higher, and it has a file `smooth.exe` in this repository with a
 SHA-256 sum. The sum is the one GitHub works out for every uploaded file, and nothing is run before it matches. It guards against a broken download, not
@@ -257,6 +272,8 @@ A running program cannot be overwritten, but it can be renamed. So:
    windows by then, the names are changed back, the old version starts, and says what happened.
 4. The new copy deletes `smooth.old.exe` once that is over.
 
+Windows with connections stay open through all this. While one of them still runs from the old file, that file gets a name with a number.
+
 So two things have to stay as they are, because older versions rely on them: the name of the file in a release, and the answer to `--version`.
 
 GitHub answers “not found” for a repository that is not public. In that case Smooth asks `gh`, GitHub's own command line tool, if it is installed;
@@ -269,6 +286,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | | |
 |---|---|
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
+| `connections.json` | the connections you keep, without passwords |
 | `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
@@ -293,5 +311,5 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Left out on purpose
 
 - An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
-- Updates that install themselves: a shell should not restart in the middle of something.
+- FTP over TLS: whoever can choose has SFTP.
 - Replacing Win+Tab and virtual desktops: Windows has no public interface for them.

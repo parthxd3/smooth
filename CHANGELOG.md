@@ -3,6 +3,22 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.8.0
+
+### New
+
+- Connections: a window for SSH, SFTP, FTP, Telnet, plain TCP and serial ports, with tabs and a list of the ones you keep. It also runs
+  PowerShell, the Command Prompt, Git Bash and Linux. Find it in the menu of the bar or by typing "connections" into Start, or type
+  `ssh user@host` there to connect at once.
+- Files on other computers over SFTP and FTP: drop files into the window to upload them, download, rename, delete and make folders.
+- What PuTTY has saved can be taken over with one click. SSH knows keys, jump hosts and tunnels, and a session can be saved to a file.
+- Lights follow the desktop: motherboard, graphics card, fans and strips in the case, mouse and keyboard. Eleven effects, ready-made looks,
+  colours of your own, and a look for each device. Off until you switch it on under Settings → Lights. Memory, coolers and hundreds of other
+  devices follow through OpenRGB, and the page shows what is missing for that.
+- Lights go dark when you lock the computer, and can flash for a notification or stay dark in the quiet hours.
+- New versions install themselves while you are away. A game, a film or a recording is never interrupted. Whoever would rather
+  click finds the switch under Settings → About.
+
 ## 0.7.0
 
 ### New

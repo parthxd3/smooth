@@ -1,6 +1,7 @@
 //! What typing in Start finds.
 use crate::state::*;
 use crate::ui::g;
+use smooth_core::hosts::Way;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::{calc, quickadd, search};
@@ -124,6 +125,19 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if let Some(s) = quickadd::timer(q) {
         v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::i18n::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
     }
+    // `ssh anna@nas`, as one would type it into a terminal. Without the first word it could be anything.
+    let way = q.split(|c: char| c.is_whitespace() || c == ':').next().unwrap_or("").to_lowercase();
+    if words.len() > 1 && smooth_core::hosts::read(q).is_some_and(|h| h.ready() && (h.way == Way::Serial || h.way.name().to_lowercase() == way)) {
+        v.push(hit(q, "", IconRef::Glyph(g::LINK), tr("Connect"), Act::Reach(q.into()), 980));
+    }
+    for h in &st.hosts {
+        let (name, address) = (h.title(), h.address());
+        // The name is what one looks for. The address helps those who only know that.
+        if let Some(s) = search::score(q, &name).max(search::score(q, &address).map(|s| s - 30)) {
+            let more = if address == name { String::new() } else { address };
+            v.push(hit(&name, &more, IconRef::Glyph(crate::term::glyph(h.way)), tr("Connection"), Act::Reach(name.clone()), s + 30));
+        }
+    }
     if let Some((name, url)) = search::shortcut(q) {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
@@ -140,7 +154,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 27] = [
+    let commands: [(&'static str, char, Act); 30] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -155,6 +169,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
         ("Startup apps", g::POWER, Act::Open(What::Settings(Page::Startup))),
+        ("Lights", g::LAMP, Act::Open(What::Settings(Page::Lights))),
+        ("Lights on or off", g::LAMP, Act::Set(std::rc::Rc::new(|c| c.lights.on ^= true))),
+        ("Connections", g::LINK, Act::Reach(String::new())),
         ("Windows options", g::TUNE, Act::Open(What::Settings(Page::Windows))),
         ("Desktop widgets", g::SCREEN, Act::Open(What::Settings(Page::Desktop))),
         ("Remember window layout", g::WINDOW, Act::SaveLayout),
@@ -173,7 +190,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         if name == "Weather" && st.weather.is_none() {
             continue;
         }
-        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)) {
+        let also = if name == "Connections" { search::score(q, "SSH SFTP FTP Telnet Serial PuTTY") } else { None };
+        if let Some(s) = search::score(q, tr(name)).max(search::score(q, name)).max(also) {
             v.push(hit(tr(name), smooth_core::APP, IconRef::Glyph(glyph), tr("Command"), act, s - 30));
         }
     }
@@ -219,6 +237,23 @@ mod tests {
         let mut st = State::new(Default::default(), look);
         st.apps = ["Notepad", "Notion", "Steam", "Calculator"].iter().map(|n| smooth_platform::apps::App { id: n.to_lowercase(), name: n.to_string(), ..Default::default() }).collect();
         st
+    }
+    #[test]
+    fn connections_are_found() {
+        use smooth_core::hosts::Host;
+        let mut st = state();
+        st.hosts = vec![Host { name: "Web server".into(), host: "web.example.com".into(), user: "deploy".into(), ..Default::default() }];
+        let first = |q: &str| {
+            let h = results(&st, q).swap_remove(0);
+            let Act::Reach(to) = h.act else { panic!("{q} finds {}", h.title) };
+            to
+        };
+        assert_eq!(first("web s"), "Web server");
+        assert_eq!(first("deploy@web"), "Web server");
+        assert_eq!(first("ssh anna@nas.local"), "ssh anna@nas.local");
+        assert_eq!(first("com3 9600"), "com3 9600");
+        assert_eq!((first("putty"), first("ssh")), (String::new(), String::new()));
+        assert!(!results(&st, "anna nas").iter().any(|h| matches!(h.act, Act::Reach(_))));
     }
     #[test]
     fn the_obvious_answer_comes_first() {

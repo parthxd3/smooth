@@ -148,7 +148,7 @@ pub fn list() -> Vec<Item> {
 }
 fn folder(p: Place) -> Option<PathBuf> {
     let id = if p == Place::UserFolder { &FOLDERID_Startup } else { &FOLDERID_CommonStartup };
-    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().map(take).filter(|p| !p.is_empty()).map(PathBuf::from) }
+    crate::util::folder(id)
 }
 fn target(link: &str) -> Option<String> {
     unsafe {

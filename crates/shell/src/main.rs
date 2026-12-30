@@ -18,6 +18,7 @@ mod search;
 mod state;
 mod surface;
 mod take;
+mod term;
 mod ui;
 mod uia;
 mod update;
@@ -37,6 +38,8 @@ const HELP: &str = "smooth [option]
   --install     copy to your programs, with a shortcut, or bring that copy up to date
                 (--install --no-start leaves the running copy alone)
   --uninstall   remove that copy
+  --terminal    connections: SSH, SFTP, FTP, Telnet, serial ports
+                (--terminal \"ssh user@host\", or the name of a saved one)
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -58,7 +61,12 @@ fn main() {
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
+    if std::env::var_os(smooth_platform::transfer::ASKING).is_some() {
+        // Started by `ssh`, or by the window with the connections, to ask for something.
+        std::process::exit(!matches!(term::ask(&args.join(" ")), Ok(true)) as i32);
+    }
     match first {
+        "--terminal" => end(term::run(&args[1..].join(" "))),
         "" | "--try" => run(first == "--try"),
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {

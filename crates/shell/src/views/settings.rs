@@ -3,12 +3,15 @@ use super::bar::{limit, utc};
 use super::welcome::mark;
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::Color;
 use smooth_core::config::*;
 use smooth_core::date::minutes;
 use smooth_core::i18n::{plural, tr};
+use smooth_core::light::{self, Effect};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
 use smooth_core::{rect, Rect};
+use smooth_platform::lights::{Device, Kind as Light};
 use smooth_platform::tweaks::{Level, Tweak};
 use std::rc::Rc;
 
@@ -35,6 +38,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Capture => (g::VIDEO, tr("Capture")),
         Page::Windows => (g::TUNE, tr("Windows options")),
         Page::Startup => (g::POWER, tr("Startup apps")),
+        Page::Lights => (g::LAMP, tr("Lights")),
     }
 }
 
@@ -208,7 +212,7 @@ impl List<'_, '_, '_> {
     }
     /// A choice among many, which opens as a menu under the pointer.
     fn select(&mut self, title: &str, sub: &str, label: &str, widest: f32, menu: Menu) {
-        let w = (widest + 52.0).min((self.a.w - 2.0 * ROW_PAD) * 0.5);
+        let w = (widest + 64.0).min((self.a.w - 2.0 * ROW_PAD) * 0.5);
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 16.0, w, 32.0);
         self.ui.p.icon(g::DOWN, rect(r.right() - 30.0, r.y, 20.0, r.h), 12.0, self.ui.c.dim);
@@ -588,6 +592,7 @@ fn rows(l: &mut List, p: Page) {
                 l.button(name, "", tr("Open"), Act::Url(format!("ms-settings:{page}")));
             }
         }
+        Page::Lights => lights(l),
         Page::Startup => {
             l.note(tr("Each of these makes signing in a little slower. Switching one off removes nothing; you can still open it yourself."));
             let Some(all) = &st.startup else { return };
@@ -799,7 +804,11 @@ fn rows(l: &mut List, p: Page) {
                 (Stage::Rest, None) if u.looked.is_some() => l.button(&title, &format!("{} · {}", tr("This is the newest version"), last()), tr("Look again"), Act::LookForUpdate),
                 (Stage::Rest, None) => l.button(&title, "", tr("Look for a new one"), Act::LookForUpdate),
             }
-            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day; nothing is installed by itself"), cfg.general.updates, |c| c.general.updates ^= true);
+            l.toggle(tr("Look for new versions"), tr("Asks GitHub a few times a day"), cfg.general.updates, |c| c.general.updates ^= true);
+            if cfg.general.updates {
+                let about = if st.installed { tr("While you are away. It is checked first, and taken back if it does not start") } else { tr("Only the installed copy does this") };
+                l.toggle(tr("Install them by itself"), about, cfg.general.auto_update, |c| c.general.auto_update ^= true);
+            }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
@@ -809,37 +818,214 @@ fn rows(l: &mut List, p: Page) {
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
-fn accent(l: &mut List) {
-    let st = l.ui.st;
-    let cur = st.cfg.look.accent.clone();
-    let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 321.0) else { return };
+/// A colour to choose: what is kept, a letter on it, how it looks, and its name.
+type Swatch<'x> = (&'x str, &'x str, Color, &'x str);
+fn swatches(l: &mut List, title: &str, sub: &str, cur: &str, choices: &[Swatch], set: impl Fn(&mut Config, String) + Clone + 'static) {
+    let Some(q) = l.row(title, sub, 11.0 + 31.0 * choices.len() as f32) else { return };
     let c = l.ui.c;
-    let choices = ["", "windows", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
     let mut x = q.right();
-    for hex in choices.iter().rev() {
+    for (value, letter, colour, name) in choices.iter().rev() {
         let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
         x -= 31.0;
-        let letter = match *hex {
-            "" => "A",
-            "windows" => "W",
-            _ => "",
-        };
-        let own = st.look.accent.filter(|_| *hex == "windows").map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
-        let col = own.or(smooth_core::color::Color::parse(hex)).unwrap_or(st.accent);
-        l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
+        l.ui.p.circle(r.cx(), r.cy(), 10.0, *colour);
         if !letter.is_empty() {
             l.ui.center(letter, r, 11.0, 600, smooth_core::color::rgb(0x101014));
         }
-        if *hex == cur {
+        let on = *value == cur;
+        if on {
             l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
         }
-        let v = hex.to_string();
-        let name = match *hex {
-            "" => tr("Automatic"),
-            "windows" => tr("As in Windows"),
-            _ => hex,
+        let (set, v) = (set.clone(), value.to_string());
+        let s = l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| set(c, v.clone()))));
+        s.role = Role::Radio(on);
+        s.detail = title.into();
+    }
+}
+fn accent(l: &mut List) {
+    let st = l.ui.st;
+    let windows = st.look.accent.map_or(st.accent, |c| smooth_core::color::readable(smooth_core::color::rgb(c)));
+    let mut v = vec![("", "A", st.accent, tr("Automatic")), ("windows", "W", windows, tr("As in Windows"))];
+    v.extend(["#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"].map(|h| (h, "", Color::parse(h).unwrap_or(st.accent), h)));
+    swatches(l, tr("Accent"), tr("Automatic follows the wallpaper"), &st.cfg.look.accent, &v, |c, v| c.look.accent = v);
+}
+
+pub fn effect_name(e: Effect) -> &'static str {
+    match e {
+        Effect::Static => tr("One colour"),
+        Effect::Breathing => tr("Breathing"),
+        Effect::Cycle => tr("Colour cycle"),
+        Effect::Wave => tr("Rainbow"),
+        Effect::Gradient => tr("Two colours"),
+        Effect::Comet => tr("Comet"),
+        Effect::Twinkle => tr("Stars"),
+        Effect::Fire => tr("Fire"),
+        Effect::Music => tr("With the music"),
+        Effect::Load => tr("Processor load"),
+        Effect::Screen => tr("Like the screen"),
+    }
+}
+/// The names of `light::SCENES`.
+pub fn scene_names() -> [&'static str; light::SCENES.len()] {
+    [tr("Like the desktop"), tr("Calm breath"), tr("Ocean"), tr("Sunset"), tr("Forest"), tr("Fireplace"), tr("Night sky"), tr("Neon"), tr("Rainbow"), tr("White")]
+}
+/// What a light does compared to the others.
+pub fn light_ways() -> [&'static str; 3] {
+    [tr("Like the others"), tr("A look of its own"), tr("Left alone")]
+}
+pub fn light_way(c: &Config, id: &str) -> usize {
+    if c.lights.alone.iter().any(|x| x == id) {
+        2
+    } else {
+        c.lights.own.contains_key(id) as usize
+    }
+}
+fn light_name(d: &Device) -> (String, &'static str) {
+    let kind = match d.kind {
+        Light::Board => tr("Motherboard"),
+        Light::Header(_) => tr("Fans, strips and lights of the case"),
+        Light::Card => tr("Graphics card"),
+        Light::Memory => tr("Memory"),
+        Light::Cooler => tr("Cooler"),
+        Light::Strip => tr("Light strip"),
+        Light::Keyboard => tr("Keyboard"),
+        Light::Mouse => tr("Mouse"),
+        Light::Headset => tr("Headset"),
+        Light::Case => tr("Case"),
+        Light::Other => tr("Accessory"),
+    };
+    match d.kind {
+        Light::Header(n) => (tr("Strip header {}").replace("{}", &n.to_string()), kind),
+        _ => (d.name.clone(), kind),
+    }
+}
+
+fn lights(l: &mut List) {
+    let st = l.ui.st;
+    let c = &st.cfg.lights;
+    l.toggle(tr("Lights in step with the desktop"), tr("Motherboard, graphics card, memory, case, mouse and keyboard"), c.on, |c| c.lights.on ^= true);
+    if !c.on {
+        l.note(tr("While this is off, nothing touches your lights. Switched on, it takes over from the programs that came with them. Nothing is stored in the hardware."));
+        return;
+    }
+    light_look(l, None);
+    l.section(tr("Devices"));
+    let all = &st.lights.devices;
+    let ways = light_ways();
+    let widest = ways.iter().map(|w| l.ui.p.measure(w, 13.0, 600)).fold(0.0, f32::max);
+    for d in all {
+        let (name, kind) = light_name(d);
+        l.select(&name, kind, ways[light_way(&st.cfg, &d.id)], widest, Menu::Light(d.id.clone()));
+    }
+    l.button(if all.is_empty() { tr("No lights were found yet") } else { tr("Something is missing?") }, "", tr("Search again"), Act::FindLights);
+    for d in all {
+        if let Light::Header(n) = d.kind {
+            let k = (n as usize - 1).min(1);
+            l.steps(
+                &tr("Lamps on header {}").replace("{}", &n.to_string()),
+                &c.strips[k].to_string(),
+                [-6, 6].map(|by: isize| Act::Set(Rc::new(move |c| c.lights.strips[k] = c.lights.strips[k].saturating_add_signed(by).max(6)))),
+            );
+        }
+    }
+    // Windows lets nobody but a driver reach the memory.
+    if c.openrgb && !all.iter().any(|d| d.kind == Light::Memory) {
+        l.section(tr("Memory"));
+        if !st.lights.pawnio {
+            l.button(tr("Get PawnIO"), tr("First this: the signed driver that reaches the memory"), tr("Open website"), Act::Url("https://pawnio.eu".into()));
+        }
+        if !st.lights.openrgb {
+            l.button(tr("Get OpenRGB"), tr("Free. Choose “Install System Service” while it installs"), tr("Open website"), Act::Url("https://openrgb.org/releases.html".into()));
+        } else if st.lights.pawnio {
+            l.note(tr("OpenRGB runs, but it finds no memory with lights. It has to be installed as a system service."));
+        }
+    }
+    for d in all.iter().filter(|d| light_way(&st.cfg, &d.id) == 1) {
+        light_look(l, Some(d));
+    }
+    l.section(tr("In step with you"));
+    l.toggle(tr("Dark when you are away"), tr("While the computer is locked or its screen is off"), c.dark_away, |c| c.lights.dark_away ^= true);
+    l.toggle(tr("Dark in quiet hours"), tr("The hours are under Notifications"), c.dark_quiet, |c| c.lights.dark_quiet ^= true);
+    l.toggle(tr("Flash for a notification"), "", c.flash, |c| c.lights.flash ^= true);
+    l.section(tr("Other programs"));
+    l.toggle("Razer", tr("Directly over USB, or through Synapse while it runs"), c.razer, |c| c.lights.razer ^= true);
+    l.toggle("OpenRGB", if st.lights.openrgb { tr("Connected") } else { tr("Not running. It reaches memory, coolers and hundreds of devices") }, c.openrgb, |c| c.lights.openrgb ^= true);
+    l.button(tr("Dynamic Lighting"), tr("What Windows itself does with lights"), tr("Open settings"), Act::Url("ms-settings:personalization-lighting".into()));
+    l.note(tr("If a light does not follow or flickers, the program of its maker still has it too. Switch the lighting off there."));
+}
+/// How all of them look, or one that has a look of its own.
+fn light_look(l: &mut List, d: Option<&Device>) {
+    let st = l.ui.st;
+    let id = d.map(|d| d.id.clone());
+    let c = match &id {
+        Some(id) => st.cfg.lights.own.get(id),
+        None => Some(&st.cfg.lights.all),
+    };
+    let Some(c) = c else { return };
+    let look = c.look(st.pal.accent);
+    l.section(&d.map_or(tr("All lights").to_string(), |d| light_name(d).0));
+    // How it looks at a moment.
+    let r = l.a.cut_top(46.0).inset(0.0, 3.0);
+    if !l.dry {
+        l.ui.p.fill(r, ROW_RADIUS, l.ui.c.card);
+        let q = r.inset(ROW_PAD, 0.0);
+        let feel = light::Feel { turns: 0.42, sound: 0.8, load: 0.35, screen: (0..12).map(|i| light::hue(0.5 + i as f32 / 24.0)).collect(), flash: 0.0 };
+        for (n, at) in light::row(24).into_iter().enumerate() {
+            let [r, g, b] = light::colour(&look, &feel, n as u32, at).map(|v| v as f32 / 255.0);
+            l.ui.p.circle(q.x + at * q.w, q.cy(), 6.0, l.ui.c.track);
+            l.ui.p.circle(q.x + at * q.w, q.cy(), 5.0, Color { r, g, b, a: 1.0 });
+        }
+    }
+    let names = scene_names();
+    let widest = |l: &List, v: &[&str]| v.iter().map(|w| l.ui.p.measure(w, 13.0, 600)).fold(0.0, f32::max);
+    let w = widest(l, &names);
+    l.select(tr("Ready-made"), "", light::SCENES.iter().position(|s| c.is(s)).map_or(tr("Your own"), |n| names[n]), w, Menu::Scene(id.clone()));
+    let w = widest(l, &Effect::ALL.map(effect_name));
+    let about = match c.effect {
+        Effect::Music => tr("While something is playing"),
+        Effect::Load => tr("Green at rest, red when it is busy"),
+        Effect::Screen => tr("Looks at the screen ten times a second"),
+        _ => "",
+    };
+    l.select(tr("Effect"), about, effect_name(c.effect), w, Menu::Effect(id.clone()));
+    let accent = |rgb: light::Rgb| Color { r: rgb[0] as f32 / 255.0, g: rgb[1] as f32 / 255.0, b: rgb[2] as f32 / 255.0, a: 1.0 };
+    let ready = ["#ffffff", "#ff0000", "#ff6a00", "#ffc800", "#00ff3c", "#00ffc8", "#0040ff", "#8c00ff", "#ff0078"].map(|h| (h, "", Color::parse(h).unwrap_or(st.accent), h));
+    for n in 0..c.effect.colours() {
+        let (title, sub, cur, auto) = if n == 0 {
+            (tr("Colour"), tr("Automatic follows the accent"), &c.first, light::vivid(st.pal.accent.bytes()))
+        } else {
+            (tr("Second colour"), tr("Automatic goes with the first"), &c.second, light::partner(look.first))
         };
-        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
+        let mut v = vec![("", "A", accent(auto), tr("Automatic"))];
+        v.extend(ready);
+        let to = id.clone();
+        swatches(l, title, sub, cur, &v, move |c, v| {
+            let l = c.lights.of(to.as_deref());
+            *(if n == 0 { &mut l.first } else { &mut l.second }) = v;
+        });
+        if d.is_none() {
+            l.field(if n == 0 { tr("Your own colour") } else { tr("Your own second colour") }, "", if n == 0 { Field::Lamp } else { Field::Lamp2 }, "#00c8ff");
+        }
+    }
+    if c.effect.has_speed() {
+        let to = id.clone();
+        l.steps(
+            tr("Speed"),
+            &c.speed.to_string(),
+            [-1i8, 1].map(|by| {
+                let to = to.clone();
+                Act::Set(Rc::new(move |c| {
+                    let l = c.lights.of(to.as_deref());
+                    l.speed = l.speed.saturating_add_signed(by);
+                }))
+            }),
+        );
+    }
+    if let Some(q) = l.row(tr("Brightness"), "", 230.0) {
+        l.ui.slider(rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0), c.brightness as f32 / 100.0, None, tr("Brightness"), Slide::Lights(id.clone()));
+    }
+    if c.effect.has_direction() {
+        let to = id.clone();
+        l.switch(tr("The other way round"), "", c.reverse, Act::Set(Rc::new(move |c| c.lights.of(to.as_deref()).reverse ^= true)));
     }
 }
 

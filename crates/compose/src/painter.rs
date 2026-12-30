@@ -34,12 +34,23 @@ pub struct TextStyle {
     pub wrap: bool,
 }
 
+/// Text in cells of the same size, for a terminal. The size of the text is such that a cell is a whole number of pixels wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    pub size: f32,
+    pub w: f32,
+    pub h: f32,
+    base: f32,
+}
+
 type Key = (u32, u16, Align, bool, bool);
 
 /// Fonts; the same for every device.
 pub struct Shared {
     dwrite: IDWriteFactory,
     formats: RefCell<HashMap<Key, IDWriteTextFormat>>,
+    /// The ones for cells: by size, height, bold, italic.
+    cells: RefCell<HashMap<(u32, u32, bool, bool), IDWriteTextFormat>>,
     family: RefCell<(HSTRING, HSTRING)>,
     /// The language of the texts. It decides which typeface stands in for signs that the chosen one does not have.
     locale: RefCell<HSTRING>,
@@ -67,6 +78,7 @@ impl Shared {
                 widths: Default::default(),
                 cut: Default::default(),
                 formats: Default::default(),
+                cells: Default::default(),
                 family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
                 locale: Default::default(),
                 round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?,
@@ -126,6 +138,50 @@ impl Shared {
                 f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() }, &dots)?;
             }
             self.formats.borrow_mut().insert(key, f.clone());
+            Ok(f)
+        }
+    }
+    fn mono(&self) -> &'static str {
+        ["Cascadia Mono", "Consolas"].into_iter().find(|f| self.has_family(f)).unwrap_or("Courier New")
+    }
+    /// Cells for text of about this size on a screen of this scale.
+    pub fn grid(&self, size: f32, scale: f32) -> Result<Grid> {
+        unsafe {
+            let (mut c, mut i, mut ok) = (None, 0, BOOL(0));
+            self.dwrite.GetSystemFontCollection(&mut c, false)?;
+            let c: IDWriteFontCollection = c.ok_or(Error::empty())?;
+            c.FindFamilyName(&HSTRING::from(self.mono()), &mut i, &mut ok)?;
+            let face = c.GetFontFamily(i)?.GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)?.CreateFontFace()?;
+            let mut m = DWRITE_FONT_METRICS::default();
+            face.GetMetrics(&mut m);
+            let (sign, mut which, mut g) = ('0' as u32, 0u16, DWRITE_GLYPH_METRICS::default());
+            face.GetGlyphIndices(&sign, 1, &mut which)?;
+            face.GetDesignGlyphMetrics(&which, 1, &mut g, false)?;
+            let em = m.designUnitsPerEm as f32;
+            let wide = g.advanceWidth as f32 / em;
+            let px = (size * wide * scale).round().max(3.0);
+            let size = px / wide / scale;
+            let (up, down) = (m.ascent as f32 / em * size, m.descent as f32 / em * size);
+            let h = ((up + down) * scale).round().max(4.0);
+            Ok(Grid { size, w: px / scale, h: h / scale, base: ((up + (h / scale - up - down) / 2.0) * scale).round() / scale })
+        }
+    }
+    fn cell_format(&self, g: &Grid, bold: bool, italic: bool) -> Result<IDWriteTextFormat> {
+        let key = (g.size.to_bits(), g.h.to_bits(), bold, italic);
+        if let Some(f) = self.cells.borrow().get(&key) {
+            return Ok(f.clone());
+        }
+        unsafe {
+            let (weight, style) = (if bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL }, if italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL });
+            let f = self.dwrite.CreateTextFormat(&HSTRING::from(self.mono()), None, weight, style, DWRITE_FONT_STRETCH_NORMAL, g.size, &*self.locale.borrow())?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            // Signs from another typeface must not push the line down.
+            f.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, g.h, g.base)?;
+            let mut all = self.cells.borrow_mut();
+            if all.len() > 40 {
+                all.clear();
+            }
+            all.insert(key, f.clone());
             Ok(f)
         }
     }
@@ -368,6 +424,19 @@ impl<'a> Painter<'a> {
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+    /// Text in cells, beginning at `at`. Every sign has to be one cell wide in the typeface itself, or alone.
+    pub fn cells(&self, s: &str, (x, y): (f32, f32), g: &Grid, bold: bool, italic: bool, col: Color) {
+        let (Some(b), Ok(f)) = (self.brush(col), self.gfx.shared.cell_format(g, bold, italic)) else { return };
+        let utf: Vec<u16> = s.encode_utf16().collect();
+        let to = D2D_RECT_F { left: x, top: y, right: x + 1e5, bottom: y + g.h };
+        unsafe { self.dc.DrawText(&utf, &f, &to, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP, DWRITE_MEASURING_MODE_NATURAL) }
+    }
+    /// A box without round corners, exactly on the pixels.
+    pub fn block(&self, a: Rect, col: Color) {
+        if let Some(b) = self.brush(col).filter(|_| col.a > 0.0) {
+            unsafe { self.dc.FillRectangle(&r(a), &b) }
         }
     }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {

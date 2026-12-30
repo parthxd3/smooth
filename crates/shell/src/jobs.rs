@@ -41,6 +41,8 @@ pub enum Msg {
     Startup(Vec<os::startup::Item>),
     /// One of them was switched, or why not.
     StartupSet(Option<String>),
+    /// The lights that are there.
+    Lights(os::lights::Found),
     /// The installed copy is there and waits for this one to end.
     Installed(Result<(), String>),
     /// What the command of one's own said.

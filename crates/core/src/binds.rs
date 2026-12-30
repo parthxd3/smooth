@@ -37,6 +37,9 @@ pub enum Target {
     /// The panel for films and pictures of the screen, and what it does.
     Capture,
     Record,
+    Lights,
+    /// The window for SSH, files elsewhere and serial ports.
+    Connections,
     Replay,
     Picture,
     Snap(Snap),
@@ -46,7 +49,7 @@ pub enum Target {
 
 /// The names that are understood instead of a program, for the settings to list.
 pub const NAMES: &str =
-    "start, search, quick, clipboard, notifications, home, weather, todo, screen time, colour picker, on top, focus, desktop, settings, next screen, capture, record, save replay, screen picture, snap left, snap right, snap centre";
+    "start, search, quick, clipboard, notifications, home, weather, todo, screen time, colour picker, on top, focus, desktop, settings, next screen, capture, record, lights, connections, save replay, screen picture, snap left, snap right, snap centre";
 
 fn key(name: &str) -> Option<(u16, String)> {
     let n = name.to_ascii_lowercase();
@@ -157,6 +160,8 @@ pub fn target(s: &str) -> Target {
         "next screen" => Target::NextScreen,
         "capture" => Target::Capture,
         "record" => Target::Record,
+        "lights" => Target::Lights,
+        "connections" => Target::Connections,
         "save replay" | "replay" => Target::Replay,
         "screen picture" | "screenshot" => Target::Picture,
         n => match n.strip_prefix("snap ").and_then(snap) {

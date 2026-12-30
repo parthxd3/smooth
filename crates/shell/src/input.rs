@@ -574,6 +574,7 @@ impl App {
                     self.dirty |= topic::MEDIA;
                 }
             }
+            Slide::Lights(d) => self.set(|c| c.lights.of(d.as_deref()).brightness = (v * 100.0).round() as u8),
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }

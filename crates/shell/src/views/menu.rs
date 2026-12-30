@@ -151,6 +151,48 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 })
                 .collect()
         }
+        Menu::Effect(d) => smooth_core::light::Effect::ALL
+            .iter()
+            .map(|x| {
+                let (x, d) = (*x, d.clone());
+                let now = match &d {
+                    Some(d) => st.cfg.lights.own.get(d).map(|l| l.effect),
+                    None => Some(st.cfg.lights.all.effect),
+                };
+                i(if now == Some(x) { g::CHECK } else { NONE }, super::settings::effect_name(x), Act::Set(std::rc::Rc::new(move |c| c.lights.of(d.as_deref()).effect = x)))
+            })
+            .collect(),
+        Menu::Scene(d) => {
+            let now = match d {
+                Some(d) => st.cfg.lights.own.get(d),
+                None => Some(&st.cfg.lights.all),
+            };
+            let all = smooth_core::light::SCENES.iter().zip(super::settings::scene_names());
+            all.map(|(s, name)| {
+                let d = d.clone();
+                i(if now.is_some_and(|l| l.is(s)) { g::CHECK } else { NONE }, name, Act::Set(std::rc::Rc::new(move |c| c.lights.of(d.as_deref()).take(s))))
+            })
+            .collect()
+        }
+        Menu::Light(id) => {
+            let now = super::settings::light_way(&st.cfg, id);
+            let ways = super::settings::light_ways().into_iter().enumerate();
+            ways.map(|(n, name)| {
+                let id = id.clone();
+                let set = Act::Set(std::rc::Rc::new(move |c| {
+                    let l = &mut c.lights;
+                    l.alone.retain(|x| *x != id);
+                    match n {
+                        // It starts with what it does now.
+                        1 => _ = l.own.entry(id.clone()).or_insert_with(|| l.all.clone()),
+                        2 => l.alone.push(id.clone()),
+                        _ => _ = l.own.remove(&id),
+                    }
+                }));
+                i(if now == n { g::CHECK } else { NONE }, name, set)
+            })
+            .collect()
+        }
         Menu::Corner(k) => {
             use smooth_core::config::Corner;
             let k = (*k).min(3);
@@ -234,6 +276,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
                 i(g::CODE, "Terminal", Act::Url("wt.exe".into())),
+                i(g::LINK, tr("Connections"), Act::Reach(String::new())),
                 i(g::WINDOW, tr("Run…"), Act::RunDialog),
                 i(g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),

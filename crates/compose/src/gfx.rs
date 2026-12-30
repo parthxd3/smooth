@@ -5,7 +5,7 @@ use std::rc::Rc;
 use windows::core::*;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -102,6 +102,38 @@ impl Gfx {
             painted: Cell::new(0),
         })
     }
+    /// A surface for a whole ordinary window.
+    pub fn pane(self: &Rc<Self>, win: isize, size: (u32, u32)) -> Result<Pane> {
+        let size = (size.0.max(1), size.1.max(1));
+        Ok(Pane { gfx: self.clone(), win, chain: self.chain(win, size)?, size, painted: 0 })
+    }
+    fn chain(&self, win: isize, size: (u32, u32)) -> Result<IDXGISwapChain1> {
+        unsafe {
+            let d3d = self.d3d.borrow();
+            let factory: IDXGIFactory2 = d3d.cast::<IDXGIDevice>()?.GetAdapter()?.GetParent()?;
+            let how = DXGI_SWAP_CHAIN_DESC1 {
+                Width: size.0,
+                Height: size.1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                // One buffer that keeps what is in it.
+                BufferCount: 1,
+                Scaling: DXGI_SCALING_NONE,
+                SwapEffect: DXGI_SWAP_EFFECT_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                ..Default::default()
+            };
+            let win = HWND(win as _);
+            // Only some kinds may be left as they are while a window grows.
+            let chain = factory
+                .CreateSwapChainForHwnd(&*d3d, win, &how, None, None)
+                .or_else(|_| factory.CreateSwapChainForHwnd(&*d3d, win, &DXGI_SWAP_CHAIN_DESC1 { Scaling: DXGI_SCALING_STRETCH, ..how }, None, None))?;
+            // Alt+Enter belongs to the programs in the terminal.
+            let _ = factory.MakeWindowAssociation(win, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+            Ok(chain)
+        }
+    }
     /// Paint into memory instead of on screen. Pixels are premultiplied BGRA.
     pub fn offscreen(&self, w: u32, h: u32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<Vec<u8>> {
         unsafe {
@@ -126,6 +158,58 @@ impl Gfx {
             }
             read.Unmap()?;
             Ok(out)
+        }
+    }
+}
+
+/// What an ordinary window shows. What was painted stays, so only what changed has to be painted again.
+pub struct Pane {
+    gfx: Rc<Gfx>,
+    win: isize,
+    chain: IDXGISwapChain1,
+    size: (u32, u32),
+    painted: u64,
+}
+impl Pane {
+    /// Whether everything has to be painted: at first, after a new size, and when the device was replaced.
+    pub fn fresh(&self) -> bool {
+        self.painted != self.gfx.generation()
+    }
+    /// Take the size the window has now, in pixels.
+    pub fn fit(&mut self, w: u32, h: u32) -> Result<()> {
+        let size = (w.max(1), h.max(1));
+        if size != self.size {
+            unsafe { self.chain.ResizeBuffers(1, size.0, size.1, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0))? };
+            (self.size, self.painted) = (size, 0);
+        }
+        Ok(())
+    }
+    /// Paint the parts in `only`, in pixels, or everything if there are none.
+    pub fn paint(&mut self, scale: f32, only: &[(i32, i32, i32, i32)], draw: impl FnOnce(&mut Painter)) -> Result<()> {
+        unsafe {
+            if self.gfx.recover() || (self.painted != 0 && self.fresh()) {
+                self.chain = self.gfx.chain(self.win, self.size)?;
+                self.painted = 0;
+            }
+            let dc = self.gfx.device.borrow().CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE };
+            let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW, ..Default::default() };
+            let target = dc.CreateBitmapFromDxgiSurface(&self.chain.GetBuffer::<IDXGISurface>(0)?, Some(&props))?;
+            dc.SetTarget(&target);
+            dc.BeginDraw();
+            let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: 0.0, M32: 0.0 };
+            draw(&mut Painter::new(&dc, &self.gfx, base, scale, (self.size.0 as f32 / scale, self.size.1 as f32 / scale)));
+            dc.EndDraw(None, None)?;
+            let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+            let mut parts: Vec<RECT> =
+                only.iter().map(|r| RECT { left: r.0.clamp(0, w), top: r.1.clamp(0, h), right: r.2.clamp(0, w), bottom: r.3.clamp(0, h) }).filter(|r| r.right > r.left && r.bottom > r.top).collect();
+            if self.fresh() {
+                parts.clear();
+            }
+            let what = DXGI_PRESENT_PARAMETERS { DirtyRectsCount: parts.len() as u32, pDirtyRects: if parts.is_empty() { std::ptr::null_mut() } else { parts.as_mut_ptr() }, ..Default::default() };
+            self.chain.Present1(0, DXGI_PRESENT(0), &what).ok()?;
+            self.painted = self.gfx.generation();
+            Ok(())
         }
     }
 }

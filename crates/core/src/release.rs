@@ -124,6 +124,23 @@ pub struct Memory {
     pub told: String,
     /// One that did not start and was taken back.
     pub failed: String,
+    /// The last such one. It is not installed again unless somebody asks for it.
+    pub skip: String,
+}
+/// Whether this is a moment for the program to go away for a second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    /// The screen is on and nobody has locked it.
+    pub seen: bool,
+    /// Seconds since a key was pressed or the mouse moved.
+    pub idle: u64,
+    /// Something is going on that must not be interrupted.
+    pub busy: bool,
+}
+impl Moment {
+    pub fn good(&self) -> bool {
+        !self.busy && (!self.seen || self.idle >= 300)
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -135,9 +152,16 @@ impl Memory {
     pub fn begin(&mut self, own: Version) -> Option<News> {
         let was = Version::parse(&std::mem::replace(&mut self.ran, own.to_string()));
         match std::mem::take(&mut self.failed) {
-            f if !f.is_empty() => Some(News::Failed(f)),
+            f if !f.is_empty() => {
+                self.skip.clone_from(&f);
+                Some(News::Failed(f))
+            }
             _ => was.filter(|w| *w < own).map(|_| News::Updated),
         }
+    }
+    /// May this one be installed without asking?
+    pub fn trusts(&self, v: Version) -> bool {
+        Version::parse(&self.skip) != Some(v)
     }
     /// Whether this version is still news. It is only once.
     pub fn tell(&mut self, v: Version) -> bool {
@@ -202,6 +226,13 @@ mod tests {
         assert!(m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 3, 0)) && !m.tell(Version(0, 2, 9)) && m.tell(Version(0, 3, 1)));
     }
     #[test]
+    fn nobody_is_interrupted() {
+        let m = |seen, idle, busy| Moment { seen, idle, busy }.good();
+        assert!(!m(true, 0, false) && !m(true, 299, false) && m(true, 300, false));
+        // Locked is away, however short.
+        assert!(m(false, 0, false) && !m(false, 9000, true) && !m(true, 9000, true));
+    }
+    #[test]
     fn after_an_update() {
         let mut m = Memory::default();
         // The very first start is no update.
@@ -212,6 +243,8 @@ mod tests {
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         m.failed = "0.3.1".into();
         assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
+        // It would only fail again. The one after it may work.
+        assert!(!m.trusts(Version(0, 3, 1)) && m.trusts(Version(0, 3, 2)));
         assert_eq!(m.begin(Version(0, 2, 0)), None);
     }
 }

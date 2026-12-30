@@ -58,6 +58,8 @@ impl App {
             Target::Desktop => self.show_desktop(),
             Target::Settings => self.open(What::Settings(Page::General), Some(self.here()), None),
             Target::Capture => self.key(Key::Capture(Take::Panel)),
+            Target::Lights => self.set(|c| c.lights.on ^= true),
+            Target::Connections => self.act(Act::Reach(String::new()), self.keyboard()),
             Target::Record => self.key(Key::Capture(Take::Record)),
             Target::Replay => self.key(Key::Capture(Take::Replay)),
             Target::Picture => self.key(Key::Capture(Take::Picture)),
@@ -549,6 +551,11 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::Reach(what) => {
+                self.expect();
+                self.close(false);
+                util::thread("open", move || crate::term::open(&what));
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
@@ -620,6 +627,7 @@ impl App {
             Act::Update => {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
                     self.st.update.stage = Stage::Fetching(0.0);
+                    self.itself = None;
                     self.dirty |= topic::UPDATE;
                     crate::update::fetch(&self.link, r, self.run.trial);
                 }
@@ -629,6 +637,11 @@ impl App {
                 crate::pick::colour(&self.link);
             }
             Act::Quit => self.quit(),
+            Act::FindLights => {
+                if let Some(to) = &self.to.lights {
+                    let _ = to.send(smooth_platform::lights::Cmd::Search);
+                }
+            }
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();
@@ -871,7 +884,7 @@ impl App {
                     self.say(tr("A name of one word, an equals sign, and the text"), &text);
                 }
             }
-            Field::Name | Field::Font | Field::Github | Field::Accent | Field::Script | Field::CaptureFolder => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Accent | Field::Lamp | Field::Lamp2 | Field::Script | Field::CaptureFolder => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -904,6 +917,15 @@ impl App {
                     }
                 } else {
                     self.say(tr("A colour is written like #7aa2f7"), &t);
+                }
+            }
+            Field::Lamp | Field::Lamp2 => {
+                let digits = t.trim_start_matches('#');
+                let hex = if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_hexdigit()) { format!("#{}", digits.to_ascii_lowercase()) } else { String::new() };
+                if hex.is_empty() && !t.is_empty() {
+                    self.say(tr("A colour is written like #7aa2f7"), &t);
+                } else {
+                    self.set(move |c| *(if f == Field::Lamp { &mut c.lights.all.first } else { &mut c.lights.all.second }) = hex);
                 }
             }
             Field::Github => {

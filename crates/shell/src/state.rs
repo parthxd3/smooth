@@ -78,6 +78,12 @@ pub enum Menu {
     When(usize),
     /// What a corner of the screen does.
     Corner(usize),
+    /// What the lights do: all of them, or those of one device.
+    Effect(Option<String>),
+    /// Looks for them that are ready.
+    Scene(Option<String>),
+    /// Whether a light goes with the others.
+    Light(String),
     /// Where on its screen a window can go.
     Snap(isize),
     /// How much of a window can be seen.
@@ -110,9 +116,10 @@ pub enum Page {
     Capture,
     Windows,
     Startup,
+    Lights,
 }
 impl Page {
-    pub const ALL: [Page; 15] = [
+    pub const ALL: [Page; 16] = [
         Page::General,
         Page::Look,
         Page::Bar,
@@ -124,6 +131,7 @@ impl Page {
         Page::Keys,
         Page::Windows,
         Page::Startup,
+        Page::Lights,
         Page::Ai,
         Page::Feeds,
         Page::Privacy,
@@ -155,6 +163,9 @@ pub enum Field {
     Font,
     /// A colour of one's own for the accent, as `#rrggbb`.
     Accent,
+    /// The same for the lights.
+    Lamp,
+    Lamp2,
     /// A shortcut of one's own: `Win+Alt+T = wt.exe`.
     Shortcut,
     /// A quick note.
@@ -180,6 +191,8 @@ pub enum Slide {
     Seek,
     Tint,
     IconSize,
+    /// How bright the lights are, all or those of one device.
+    Lights(Option<String>),
 }
 
 /// Where a window of an app was: the app, the place in pixels, and whether it was large.
@@ -238,6 +251,8 @@ pub enum Act {
     /// Keep above the other windows, or no longer.
     OnTop(isize),
     RunDialog,
+    /// The window with the connections, and one of them at once: its name, or `ssh user@host`.
+    Reach(String),
     /// Change the bar to one kept under a name.
     Profile(usize),
     /// Put a widget on the desktop, or take it away.
@@ -335,6 +350,8 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+    /// Look for lights again.
+    FindLights,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -548,6 +565,8 @@ pub struct State {
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
+    /// The saved connections, for the search.
+    pub hosts: Vec<smooth_core::hosts::Host>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -565,6 +584,8 @@ pub struct State {
     pub autostart: bool,
     /// What starts with Windows, once it was looked up.
     pub startup: Option<Vec<os::startup::Item>>,
+    /// The lights that were found, while they are ours.
+    pub lights: os::lights::Found,
     /// How the options of Windows stood when the settings were opened.
     pub windows: os::tweaks::Now,
     /// This is the installed copy.
@@ -646,6 +667,7 @@ impl State {
             drafts: Default::default(),
             field: None,
             results: vec![],
+            hosts: vec![],
             clips: vec![],
             sort: Sort::All,
             selected: 0,
@@ -658,6 +680,7 @@ impl State {
             claude_ready: false,
             autostart: false,
             startup: None,
+            lights: Default::default(),
             windows: Default::default(),
             installed: true,
         }

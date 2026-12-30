@@ -171,6 +171,13 @@ impl TextBox {
         self.preedit = None;
         (self.anchor, self.caret) = (0, self.len());
     }
+    /// The name of a file without its ending, or all of it.
+    pub fn select_stem(&mut self) {
+        self.select_all();
+        if let Some(i) = self.text.rfind('.').filter(|i| *i > 0) {
+            self.caret = self.text[..i].chars().count();
+        }
+    }
     /// Delete the selection, or what `m` jumps over.
     pub fn delete(&mut self, m: Move) {
         self.preedit = None;
@@ -186,6 +193,14 @@ impl TextBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_new_name_keeps_the_ending() {
+        for (name, want) in [("übung.tar.gz", "übung.tar"), ("folder", "folder"), (".profile", ".profile"), ("", "")] {
+            let mut t = TextBox::new(name);
+            t.select_stem();
+            assert_eq!(t.selected(), want);
+        }
+    }
     #[test]
     fn typing_and_deleting_polish() {
         let mut t = TextBox::default();

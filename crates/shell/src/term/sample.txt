@@ -1,0 +1,19 @@
+[1;32mdeploy@web[0m:[1;34m~/site[0m$ ls -l --color
+total 28
+drwxr-xr-x 4 deploy deploy 4096 Dec 30 09:12 [1;34massets[0m
+-rwxr-xr-x 1 deploy deploy  812 Dec 28 17:40 [1;32mbuild.sh[0m
+lrwxrwxrwx 1 deploy deploy   11 Dec 28 17:41 [1;36mcurrent[0m -> assets/v12
+-rw-r--r-- 1 deploy deploy 9120 Dec 31 08:02 index.html
+[1;32mdeploy@web[0m:[1;34m~/site[0m$ git log --oneline --graph
+[33m* 3fe5d9b[0m [1;36m(HEAD -> [32mmain[36m)[0m Version 12
+[33m*[0m   [33m99f97b6[0m Merge the new gallery
+[31m|[32m\[0m
+[7m reversed [0m [4munderlined[0m [3mitalic[0m [9mstruck[0m [2mdim[0m [48;5;24m 256 [0m [48;2;200;80;40m true colour [0m
+[40m   [0m[41m   [0m[42m   [0m[43m   [0m[44m   [0m[45m   [0m[46m   [0m[47m   [0m
+[100m   [0m[101m   [0m[102m   [0m[103m   [0m[104m   [0m[105m   [0m[106m   [0m[107m   [0m
+┌──────────┬────────┐
+│ 日本語   │ żółw   │
+├──────────┼────────┤
+│ émigré   │ ▁▂▃▅▇█ │
+└──────────┴────────┘
+[1;32mdeploy@web[0m:[1;34m~/site[0m$ 
